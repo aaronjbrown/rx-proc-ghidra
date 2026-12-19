@@ -3,7 +3,15 @@
 # This file is also the base of the RXv3 language: rxv3.slaspec defines RXV3
 # and includes this file, which then pulls in the RXv3 extensions (rxv3.sinc).
 
-define endian=little;
+# Data byte order: little unless the including file defines ENDIAN (rx62t_be.slaspec,
+# rxv3_be.slaspec). Instruction tokens are endian=little in every variant (RX instructions are
+# always little-endian), but the .sla must still be compiled for the data byte order: SLEIGH fixes
+# the byte offset of register truncations such as R1:1 and of sub-registers such as A0LO at
+# compile time, so a little-endian .sla reads the wrong bytes of a big-endian register file.
+@ifndef ENDIAN
+@define ENDIAN "little"
+@endif
+define endian=$(ENDIAN);
 define alignment=1;
 
 define space ram type=ram_space size=4 default;  # catch all
