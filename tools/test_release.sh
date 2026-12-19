@@ -102,11 +102,11 @@ mkdir -p "$EXTS" "$SCRATCH/proj"
 head -c 64 /dev/zero > "$SCRATCH/tiny.bin"
 if [ -n "$local_zip" ] && unzip -q "$local_zip" -d "$EXTS"; then
     run_ghidra analyzeHeadless "$SCRATCH/proj" t -import "$SCRATCH/tiny.bin" -loader RX62TLoader \
-        -loader-baseAddr 0x1000 -processor rx62t:LE:32:default -postScript RxReleaseCheck.java \
+        -loader-baseAddr 0x1000 -processor RX:LE:32:RXv2 -postScript RxReleaseCheck.java \
         -scriptPath "$REPO/test/ghidra_scripts" -deleteProject > "$SCRATCH/headless.log" 2>&1
-    grep -q 'RXRELEASE loader RX62T Raw Binary' "$SCRATCH/headless.log" && pass "installed zip offers the RX62T Raw Binary loader" \
+    grep -q 'RXRELEASE loader RX Raw Binary' "$SCRATCH/headless.log" && pass "installed zip offers the RX Raw Binary loader" \
         || fail "loader not used (see $SCRATCH/headless.log)"
-    grep -q 'RXRELEASE analyzer yes' "$SCRATCH/headless.log" && pass "installed zip registers RX62T Platform Setup" \
+    grep -q 'RXRELEASE analyzer yes' "$SCRATCH/headless.log" && pass "installed zip registers RX Platform Setup" \
         || fail "analyzer not registered (see $SCRATCH/headless.log)"
 else
     fail "could not install the -local zip into $EXTS"

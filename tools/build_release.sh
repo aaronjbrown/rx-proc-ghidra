@@ -10,9 +10,11 @@
 #     RX62T/README.md
 #
 # By default the zip holds the language files and ghidra_scripts/: it deliberately omits
-# lib/RX62T.jar (the RX62T Raw Binary loader and the analyzer) and src/. The upstream project
-# (Tim---/rx-proc-ghidra, based on James Chambers' 2019 work) has no LICENSE, so the jar is not
-# shipped.
+# lib/RX62T.jar (the RX:BE word-swapped instruction fetch, the RX Raw Binary loader and the
+# analyzers) and src/. The upstream projects (redballoonsecurity/rx-proc-ghidra and
+# Tim---/rx-proc-ghidra, based on James Chambers' 2019 work) have no LICENSE, so the jar is not
+# shipped. Without the jar the RX:LE languages work, but the RX:BE languages decode big-endian
+# images incorrectly: they need the jar's word-swapped instruction fetch.
 #
 # With --with-jar it also builds lib/RX62T.jar from src/main/java of the same revision and names the
 # zip ..._RX62T-local.zip. That zip is for installing on your own machine only (the GUI route, with
@@ -109,6 +111,8 @@ done
 (cd "$BUILD_DIR" && zip -q -r -X "$zipfile" RX62T)
 rm -rf "${STAGE:?}"
 echo "built $zipfile ($(git -C "$REPO" rev-parse --short "$REV"), Ghidra $GHIDRA_VERSION)"
+[ -n "$WITH_JAR" ] || echo "build_release.sh: NOTICE: $zipfile has no lib/RX62T.jar; its RX:BE languages decode" \
+    "big-endian images incorrectly without the jar's word-swapped instruction fetch."
 unzip -l "$zipfile"
 [ -z "$WITH_JAR" ] || echo "build_release.sh: NOTICE: $zipfile contains lib/RX62T.jar. Upstream states no licence:" \
     "install it on your own machine only; do not publish or share it." >&2
