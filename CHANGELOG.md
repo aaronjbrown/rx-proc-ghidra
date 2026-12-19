@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.5.0 - 2026-12-20
+
+Converges with redballoonsecurity/rx-proc-ghidra, which this fork now tracks.
+
+### Added
+
+- **RXv3 and upstream's language IDs**, from upstream: `RX:LE:32:RXv2`, `RX:LE:32:RXv3`, `RX:BE:32:RXv2` and `RX:BE:32:RXv3`, with DWARF register maps, an ELF extension and opinions (RXv3 is the default for RX ELF files).
+- **Big-endian images loaded as stored**, from upstream: the `RX:BE` languages fetch instruction byte A from address A ^ 3 (Java in `lib/RX62T.jar`), so ELF, `.mot` and raw big-endian images load verbatim and emulate. Upstream's *RX Vector Tables* and *RX Big-Endian Fetch Check* analyzers come with it.
+- **Translation of old programs.** Programs saved with `rx62t:LE:32:default` open as `RX:LE:32:RXv2` (`ACC` becomes `A0`).
+- **Vector suite under all four languages.** The harness stores `RX:BE` code word-swapped and reads flags from `CF`/`ZF`/`SF`/`OF`. New `endian.vec` vectors pin low-byte register sub-pieces in both byte orders.
+
+### Changed
+
+- **Loader and analyzer names.** *RX62T Raw Binary* is now *RX Raw Binary*, and *RX62T Platform Setup* is now *RX Platform Setup*. The loader offers all four languages and prefers RXv3 in the byte order whose reset code sets INTB/EXTB. The analyzer runs for processor `RX`, after *RX Vector Tables*, and reads the reset code word-swapped on `RX:BE`.
+- **Flags.** C/Z/S/O are upstream's separate registers instead of PSW bits, for better decompilation.
+- **`JMP Rn`** is upstream's indirect branch again (it was a call), so the decompiler can recover switch tables.
+- `RxFixSignatures` and `RxUnlockSignatures` accept processor `RX`.
+
+### Removed
+
+- **The statistical code/data classifier** and loading big-endian images un-swapped into fetch order. Programs saved with `rx62t:BE:32:default` cannot be translated: import those images again.
+
+### Fixed
+
+- **Upstream SLEIGH, ported from this fork:** ADC/SBB use the incoming carry; ROLC/RORC rotate through C; DIV/DIVU set O on overflow without branching; BSET/BCLR/BNOT Rs,[Rd] are byte-sized and BNOT Rs,Rd flips bit Rs; FTOI/FTOU truncate towards zero; SHAR #imm,Rs,Rd sets Z/S from the result; SUNTIL/SWHILE compare the datum, step by the element size and set only C and Z.
+- **Register sub-pieces on `RX:BE`.** Upstream's `RX:BE` languages reused the little-endian `.sla` files, whose register truncation offsets (`R1:1`, `R1:2`) and sub-registers (`A0LO`, ...) are fixed at compile time for little-endian. On the big-endian register file, `MOV.B`/`MOV.W`/`MOVU` Rs,Rd, `MOV.B Rs,[Rd]`, `XCHG` .UB and others used the high bytes. The `RX:BE` languages now have their own `.sla` files, compiled for big-endian data with little-endian instruction tokens.
+
 ## 0.4.0 - 2026-11-23
 
 ### Added
