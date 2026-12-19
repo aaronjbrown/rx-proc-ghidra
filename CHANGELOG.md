@@ -29,7 +29,7 @@ Converges with redballoonsecurity/rx-proc-ghidra, which this fork now tracks.
 ### Fixed
 
 - **Upstream SLEIGH, ported from this fork:** ADC/SBB use the incoming carry; ROLC/RORC rotate through C; DIV/DIVU set O on overflow without branching; BSET/BCLR/BNOT Rs,[Rd] are byte-sized and BNOT Rs,Rd flips bit Rs; FTOI/FTOU truncate towards zero; SHAR #imm,Rs,Rd sets Z/S from the result; SUNTIL/SWHILE compare the datum, step by the element size and set only C and Z.
-- **Register sub-pieces on `RX:BE`.** Upstream's `RX:BE` languages reused the little-endian `.sla` files, whose register truncation offsets (`R1:1`, `R1:2`) and sub-registers (`A0LO`, ...) are fixed at compile time for little-endian. On the big-endian register file, `MOV.B`/`MOV.W`/`MOVU` Rs,Rd, `MOV.B Rs,[Rd]`, `XCHG` .UB and others used the high bytes. The `RX:BE` languages now have their own `.sla` files, compiled for big-endian data with little-endian instruction tokens.
+- **Register sub-pieces on `RX:BE`.** Upstream's `RX:BE` languages reused the little-endian `.sla` files, whose register truncation offsets (`R1:1`, `R1:2`) are fixed at compile time for little-endian. On the big-endian register file, `MOV.B`/`MOV.W`/`MOVU` Rs,Rd, `MOV.B Rs,[Rd]`, `XCHG` .UB and others used the high bytes. The `RX:BE` languages now have their own `.sla` files, compiled for big-endian data with little-endian instruction tokens. `A0LO`/`A0HI` and `A1LO`/`A1HI` named the wrong halves on `RX:BE` and are now defined per byte order.
 
 ## 0.4.0 - 2026-11-23
 

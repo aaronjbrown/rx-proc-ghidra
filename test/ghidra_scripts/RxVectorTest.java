@@ -86,6 +86,7 @@ public class RxVectorTest extends GhidraScript {
         List<String[]> out = new ArrayList<>();
         out.add(new String[] { "layout", checkLayout() });
         out.add(new String[] { "cspec", checkCspec() });
+        out.add(new String[] { "acc_halves", checkAccHalves() });
         return out;
     }
 
@@ -101,6 +102,22 @@ public class RxVectorTest extends GhidraScript {
             if (regs.contains("R15")) err.append(pm.getName()).append(" takes R15 as an argument; ");
             if (pm.getName().equals("__fastcall") && !regs.equals(List.of("R1", "R2", "R3", "R4")))
                 err.append("__fastcall inputs ").append(regs).append("; ");
+        }
+        return err.length() == 0 ? null : err.toString();
+    }
+
+    /** A0LO/A1LO name the low half of A0/A1 and A0HI/A1HI the high half, in either data byte order. */
+    private String checkAccHalves() {
+        boolean be = currentProgram.getLanguage().isBigEndian();
+        StringBuilder err = new StringBuilder();
+        for (String acc : new String[] { "A0", "A1" }) {
+            ghidra.program.model.lang.Register full = currentProgram.getLanguage().getRegister(acc);
+            ghidra.program.model.lang.Register lo = currentProgram.getLanguage().getRegister(acc + "LO");
+            ghidra.program.model.lang.Register hi = currentProgram.getLanguage().getRegister(acc + "HI");
+            if (full == null || lo == null || hi == null) { err.append(acc).append(" halves missing; "); continue; }
+            long low = full.getOffset() + (be ? 4 : 0), high = full.getOffset() + (be ? 0 : 4);
+            if (lo.getOffset() != low) err.append(acc).append("LO at 0x").append(Long.toHexString(lo.getOffset())).append("; ");
+            if (hi.getOffset() != high) err.append(acc).append("HI at 0x").append(Long.toHexString(hi.getOffset())).append("; ");
         }
         return err.length() == 0 ? null : err.toString();
     }
