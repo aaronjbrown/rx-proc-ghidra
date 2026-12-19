@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Opens programs saved with rx62t:LE:32:default (this extension up to 0.4.0) as RX:LE:32:RXv2.
+     The register layout is the same except the 64-bit accumulator, ACC, which is now A0.
+     There is no translation for rx62t:BE:32:default: those programs hold code un-swapped into fetch
+     order, while the RX:BE languages expect memory as stored, so they must be imported again. -->
+<language_translation>
+    <from_language version="1">rx62t:LE:32:default</from_language>
+    <to_language version="1">RX:LE:32:RXv2</to_language>
+    <map_register from="ACC" to="A0" />
+    <map_compiler_spec from="default" to="default" />
+</language_translation>
