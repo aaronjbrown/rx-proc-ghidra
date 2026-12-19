@@ -1,8 +1,6 @@
-# sleigh include file for RXv2 language instructions
-# Instruction tokens are little-endian in every variant: RX fetches code as little-endian words
-# even when data is big-endian, so code must be presented to Ghidra in fetch order.
+# sleigh include file for the RXv1/RXv2 instruction set (also used by RXv3, see rxv3.sinc)
 
-define token opbyte (8) endian=little
+define token opbyte (8)
    op0_8     = (0,7)
    op6_2     = (6,7)
    op5_3     = (5,7)
@@ -17,6 +15,8 @@ define token opbyte (8) endian=little
    op2_3     = (2,4)
    op2_2     = (2,3)
    op1_7     = (1,7)
+   op6_1     = (6,6)
+   op5_1     = (5,5)
    op1_1     = (1,1)
    op0_7     = (0,6)
    op0_5     = (0,4)
@@ -49,6 +49,8 @@ define token opbyte (8) endian=little
    cr0_4     = (0,3)
 
    adest7_1  = (7,7)
+   asrc7_1   = (7,7)
+   adest3_1  = (3,3)
 
    mi6_2     = (6,7)
    li2_2     = (2,3)
@@ -92,7 +94,7 @@ define context contextreg
    pass_dsp = (24,31) noflow
 ;
 
-define token data8 (8) endian=little
+define token data8 (8)
    imm0_3   = (0,2)
    imm4     = (0,3)
    imm8		= (0,7)
@@ -100,19 +102,19 @@ define token data8 (8) endian=little
    simm8    = (0,7) signed
 ;
 
-define token data16 (16) endian=little
+define token data16 (16)
    timm4        = (12,15)
    imm16        = (0,15)
    sign16	= (15,15)
    simm16	= (0,15) signed
 ;
 
-define token data24 (24) endian=little
+define token data24 (24)
    imm24        = (0,23)
    simm24       = (0,23) signed
 ;
 
-define token data32 (32) endian=little
+define token data32 (32)
    imm32        = (0,31)
    simm32       = (0,31) signed
 ;
@@ -123,7 +125,15 @@ attach variables [ rs0_3 rs4_3 rd0_3 rd4_3 ] [ SP R1 R2 R3 R4 R5 R6 R7 ];
 
 attach variables [ cr0_4 cr4_4 ] [ PSW PC USP FPSW _ _ _ _ BPSW BPC ISP FINTV INTB EXTB _ _ ];
 
-attach variables [ adest7_1 ] [ ACC _ ];
+attach variables [ adest7_1 asrc7_1 adest3_1 ] [ A0 A1 ];
+
+# DSP operations without a direct p-code equivalent
+define pcodeop racw;     # round accumulator (word)
+define pcodeop racl;     # round accumulator (longword)
+define pcodeop rdacw;    # round accumulator (word) with saturation for negative values
+define pcodeop rdacl;    # round accumulator (longword) with saturation for negative values
+define pcodeop rmpa;     # multiply-and-accumulate string operation
+define pcodeop satr;     # saturate R6:R5:R4 after RMPA
 
 ################################################################
 # Macros
@@ -138,53 +148,17 @@ macro setResultFlags(result) {
 	$(S_flag) = (result s< 0);
 }
 
-# dest = dest + src + C, flags from the three-input addition (RXv1 manual: ADC)
-macro addWithCarry(dest, src) {
-	local cin:4 = zext($(C_flag));
-	local res:4 = dest + src + cin;
-	$(C_flag) = carry(dest, src) || carry(dest + src, cin);
-	$(O_flag) = ((~(dest ^ src)) & (dest ^ res)) s< 0;
-	dest = res;
-	setResultFlags(dest);
-}
-
-# dest = dest - src - !C, C = no unsigned borrow (RXv1 manual: SBB)
-macro subWithBorrow(dest, src) {
-	local bin:8 = zext($(C_flag) == 0);
-	local res:4 = dest - src - bin:4;
-	local d8:8 = zext(dest);
-	local s8:8 = zext(src);
-	$(C_flag) = d8 >= (s8 + bin);
-	$(O_flag) = ((dest ^ src) & (dest ^ res)) s< 0;
-	dest = res;
-	setResultFlags(dest);
-}
-
-# SHLL: dest = src << (count & 31). C = last bit shifted out; O = 0 iff the result MSB equals every
-# shifted-out bit; both cleared when the count is 0 (RXv1 manual). Branch-free.
-macro shiftLeft(dest, src, count) {
-	local n:4 = count & 31;
-	local nz:1 = n != 0;
-	local top:4 = src s>> (31 - n);
-	$(C_flag) = nz && (((src >> (32 - n)) & 1) != 0);
-	$(O_flag) = nz && (top != 0) && (top != 0xFFFFFFFF);
-	dest = src << n;
-	setResultFlags(dest);
-}
-
-# DIV/DIVU: dest is undefined when O is set (RXv1 manual), so the quotient is written unconditionally.
-macro divSigned(dest, divisor) {
-	$(O_flag) = (divisor == 0) || ((dest == 0x80000000) && (divisor == 0xFFFFFFFF));
-	dest = dest s/ divisor;
-}
-
-macro divUnsigned(dest, divisor) {
-	$(O_flag) = (divisor == 0);
-	dest = dest / divisor;
+macro setAddCarryFlags(op1,op2) {
+	$(C_flag) = (carry(op1,zext($(C_flag))) || carry(op2,op1 + zext($(C_flag))));
 }
 
 macro setAddFlags(op1,op2) {
 	$(C_flag) = carry(op1,op2);
+}
+
+macro setSubtractCarryFlags(op1,op2) {
+	notC = ~$(C_flag);
+	$(C_flag) = ((op1 < sext(notC)) || (op2 < (op1 - sext(notC))));
 }
 
 macro setSubtractFlags(op1,op2) {
@@ -204,6 +178,18 @@ macro setSubtractOverflowFlags(op1,op2) {
 macro setFloatResultFlags(result) {
     $(Z_flag) = (result f== 0);
     $(S_flag) = (result f< 0);
+}
+
+# PSW bits 3..0 (O S Z C) <-> the CF/ZF/SF/OF flag registers
+macro packPSW() {
+	PSW = (PSW & 0xFFFFFFF0) | zext(CF & 1) | (zext(ZF & 1) << 1) | (zext(SF & 1) << 2) | (zext(OF & 1) << 3);
+}
+
+macro unpackPSW() {
+	CF = PSW[0,1];
+	ZF = PSW[1,1];
+	SF = PSW[2,1];
+	OF = PSW[3,1];
 }
 
 macro push32(val32) {
@@ -315,6 +301,8 @@ szldu_src: szrs3u                is mode_ld = 0x3 & szrs3u                      
 szldu_src: szlddsp^[reg4_4]      is mode_ld < 0x3 & mode_sz = 0x0 & reg4_4; szlddsp   { build szlddsp; local tmp:4 = zext(*:1 (reg4_4 + szlddsp)); export tmp; }  # .B
 szldu_src: szlddsp^[reg4_4]      is mode_ld < 0x3 & mode_sz = 0x1 & reg4_4; szlddsp   { build szlddsp; local tmp:4 = zext(*:2 (reg4_4 + szlddsp)); export tmp; }  # .W
 szldu_src: szlddsp^[reg4_4]      is mode_ld < 0x3 & mode_sz = 0x2 & reg4_4; szlddsp   { build szlddsp; local tmp:4 = *:4 (reg4_4 + szlddsp); export tmp; }  # .L
+szldu_src: szlddsp^[reg4_4]      is mode_ld < 0x3 & mode_sz = 0x3 & reg4_4; szlddsp   { build szlddsp; local tmp:4 = zext(*:2 (reg4_4 + szlddsp)); export tmp; }  # .UW
+szldu_src: szlddsp^[reg4_4]      is mode_ld < 0x3 & mode_sz = 0x4 & reg4_4; szlddsp   { build szlddsp; local tmp:4 = zext(*:1 (reg4_4 + szlddsp)); export tmp; }  # .UB
 
 
 ### Variant of LD tables for when there's LD source and destination with independent LD modes
@@ -358,13 +346,13 @@ szRiRb_dst: [reg0_4, reg4_4]    is sz4_2 = 0x1 & reg0_4; reg4_4 { local tmp:4 = 
 szRiRb_dst: [reg0_4, reg4_4]    is sz4_2 = 0x2 & reg0_4; reg4_4 { local tmp:4 = reg4_4 + (reg0_4 * 4); export tmp; }
 
 
-## Memory infix version of LD source operand with displacement that scales by size of data
-# Register direct (ld=11) is always the whole 32-bit register: memex only sizes memory operands.
-# (szld_src/szldu_src keep their sized register cases for MOV/MOVU Rs,Rd.)
-ld_src: reg4_4            is mode_ld = 0x3  & reg4_4                                   { local tmp:4 = reg4_4; export tmp; }
+## Memory infix version of LD source operand with displacement that scales by size of data.
+## A register source (ld == 3) is always the full 32-bit register; the memex size only
+## applies to memory operands.
+ld_src: reg4_4            is mode_ld = 0x3  & reg4_4                                  { export reg4_4; }
 ld_src: szld_src^szdsc    is mode_ld != 0x3 & szld_src & szdsc [ mode_sz = mode_mi; ] { build szld_src; export szld_src; }
 
-ldu_src: reg4_4           is mode_ld = 0x3  & reg4_4                                    { local tmp:4 = reg4_4; export tmp; }
+ldu_src: reg4_4           is mode_ld = 0x3  & reg4_4                                  { export reg4_4; }
 ldu_src: szldu_src^szdsc  is mode_ld != 0x3 & szldu_src & szdsc [ mode_sz = mode_mi; ] { build szldu_src; export szldu_src; }
 
 ## Memory infix version of LD destination operand with displacement that scales by size of data
@@ -442,71 +430,6 @@ nextreg: reg is reg0_4 = 12 [ reg = R13; ] { export R13; }
 nextreg: reg is reg0_4 = 13 [ reg = R14; ] { export R14; }
 nextreg: reg is reg0_4 = 14 [ reg = R15; ] { export R15; }
 
-# Push and pop operations
-pushr1: is op4_4 <= 1 & op0_4 >= 1 { push32(R1); }
-pushr1: is op4_4 & op0_4 { }
-pushr2: is op4_4 <= 2 & op0_4 >= 2 { push32(R2); }
-pushr2: is op4_4 & op0_4 { }
-pushr3: is op4_4 <= 3 & op0_4 >= 3 { push32(R3); }
-pushr3: is op4_4 & op0_4 { }
-pushr4: is op4_4 <= 4 & op0_4 >= 4 { push32(R4); }
-pushr4: is op4_4 & op0_4 { }
-pushr5: is op4_4 <= 5 & op0_4 >= 5 { push32(R5); }
-pushr5: is op4_4 & op0_4 { }
-pushr6: is op4_4 <= 6 & op0_4 >= 6 { push32(R6); }
-pushr6: is op4_4 & op0_4 { }
-pushr7: is op4_4 <= 7 & op0_4 >= 7 { push32(R7); }
-pushr7: is op4_4 & op0_4 { }
-pushr8: is op4_4 <= 8 & op0_4 >= 8 { push32(R8); }
-pushr8: is op4_4 & op0_4 { }
-pushr9: is op4_4 <= 9 & op0_4 >= 9 { push32(R9); }
-pushr9: is op4_4 & op0_4 { }
-pushr10: is op4_4 <= 10 & op0_4 >= 10 { push32(R10); }
-pushr10: is op4_4 & op0_4 { }
-pushr11: is op4_4 <= 11 & op0_4 >= 11 { push32(R11); }
-pushr11: is op4_4 & op0_4 { }
-pushr12: is op4_4 <= 12 & op0_4 >= 12 { push32(R12); }
-pushr12: is op4_4 & op0_4 { }
-pushr13: is op4_4 <= 13 & op0_4 >= 13 { push32(R13); }
-pushr13: is op4_4 & op0_4 { }
-pushr14: is op4_4 <= 14 & op0_4 >= 14 { push32(R14); }
-pushr14: is op4_4 & op0_4 { }
-pushr15: is op4_4 <= 15 & op0_4 >= 15 { push32(R15); }
-pushr15: is op4_4 & op0_4 { }
-pushregs: is pushr1 & pushr2 & pushr3 & pushr4 & pushr5 & pushr6 & pushr7 & pushr8 & pushr9 & pushr10 & pushr11 & pushr12 & pushr13 & pushr14 & pushr15 { }
-
-popr1: is op4_4 <= 1 & op0_4 >= 1 { pop32(R1); }
-popr1: is op4_4 & op0_4 { }
-popr2: is op4_4 <= 2 & op0_4 >= 2 { pop32(R2); }
-popr2: is op4_4 & op0_4 { }
-popr3: is op4_4 <= 3 & op0_4 >= 3 { pop32(R3); }
-popr3: is op4_4 & op0_4 { }
-popr4: is op4_4 <= 4 & op0_4 >= 4 { pop32(R4); }
-popr4: is op4_4 & op0_4 { }
-popr5: is op4_4 <= 5 & op0_4 >= 5 { pop32(R5); }
-popr5: is op4_4 & op0_4 { }
-popr6: is op4_4 <= 6 & op0_4 >= 6 { pop32(R6); }
-popr6: is op4_4 & op0_4 { }
-popr7: is op4_4 <= 7 & op0_4 >= 7 { pop32(R7); }
-popr7: is op4_4 & op0_4 { }
-popr8: is op4_4 <= 8 & op0_4 >= 8 { pop32(R8); }
-popr8: is op4_4 & op0_4 { }
-popr9: is op4_4 <= 9 & op0_4 >= 9 { pop32(R9); }
-popr9: is op4_4 & op0_4 { }
-popr10: is op4_4 <= 10 & op0_4 >= 10 { pop32(R10); }
-popr10: is op4_4 & op0_4 { }
-popr11: is op4_4 <= 11 & op0_4 >= 11 { pop32(R11); }
-popr11: is op4_4 & op0_4 { }
-popr12: is op4_4 <= 12 & op0_4 >= 12 { pop32(R12); }
-popr12: is op4_4 & op0_4 { }
-popr13: is op4_4 <= 13 & op0_4 >= 13 { pop32(R13); }
-popr13: is op4_4 & op0_4 { }
-popr14: is op4_4 <= 14 & op0_4 >= 14 { pop32(R14); }
-popr14: is op4_4 & op0_4 { }
-popr15: is op4_4 <= 15 & op0_4 >= 15 { pop32(R15); }
-popr15: is op4_4 & op0_4 { }
-popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 & popr7 & popr6 & popr5 & popr4 & popr3 & popr2 & popr1 { }
-
 ################################################################
 
 # ABS - absolute value
@@ -533,18 +456,27 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 ### ADC src, dest
 ### ADC #SIMM, Rd
 :ADC liop, reg0_4 is op0_8 = 0xFD; (op4_4 = 0x7 & li2_2 & ld0_2 = 0x0); (op4_4 = 0x2 & reg0_4); liop [ mode_li = li2_2; ] {
-     addWithCarry(reg0_4, liop);
+     setAddCarryFlags(reg0_4, liop);
+     setAddOverflowFlags(reg0_4, liop);
+     reg0_4 = reg0_4 + liop + zext($(C_flag));
+     setResultFlags(reg0_4);
 }
 
 ## ADC Rs, Rd
 :ADC reg4_4, reg0_4 is op0_8 = 0xFC; op0_8 = 0x0B; reg4_4 & reg0_4 {
-     addWithCarry(reg0_4, reg4_4);
+     setAddCarryFlags(reg0_4, reg4_4);
+     setAddOverflowFlags(reg0_4, reg4_4);
+     reg0_4 = reg0_4 + reg4_4 + zext($(C_flag));
+     setResultFlags(reg0_4);
 }
 
 ## ADC dsp[Rs].L, Rd
 :ADC ld_src, reg0_4 is op0_8 = 0x06; (mi6_2 = 0x02 & mi6_2 & op2_4 = 0x08 & ld0_2 < 0b11 & ld0_2); op0_8 = 0x02; (reg4_4 & reg0_4) ... & ld_src
 	[ mode_ld = ld0_2; mode_mi = mi6_2; ] {
-	addWithCarry(reg0_4, ld_src);
+	setAddCarryFlags(ld_src, reg0_4);
+	setAddOverflowFlags(ld_src, reg0_4);
+	reg0_4 = reg0_4 + ld_src + zext($(C_flag));
+	setResultFlags(reg0_4);
 }
 
 # ADD - addition without carry
@@ -581,13 +513,6 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 	setResultFlags(reg0_4);
 }
 
-## when src2 = dst (for immediates) it's just ADD imm, dst
-:ADD liop, reg0_4 is (op2_6 = 0x1C & li0_2); (reg0_4 & reg0_4=reg4_4); liop [ mode_li = li0_2; ] {
-	setAddFlags(liop, reg0_4);
-	setAddOverflowFlags(liop, reg0_4);
-	reg0_4 = reg0_4 + liop;
-	setResultFlags(reg0_4);
-}
 
 ## ADD src,src2,dst (registers)
 :ADD rs1_4_4, rs2_0_4, rd0_4 is op0_8 = 0xFF; op4_4 = 0x2 & rd0_4; rs1_4_4 & rs2_0_4 {
@@ -637,8 +562,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 ## BCLR Rs, dsp[Rd]
 :BCLR reg0_4, ld_dst       is op0_8 = 0xFC; op2_6 = 0b11001 & ld0_2 != 0b11 & ld0_2; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 0; ] {
-	local bitmask:1 = 1 << (reg0_4:1 & 7);
-	*:1 ld_dst = (*:1 ld_dst) & ~bitmask;
+	*:4 ld_dst = (*:4 ld_dst) & ~(1 << (reg0_4 & 31));
 }
 
 
@@ -706,8 +630,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 ## BNOT reg, dsp[Rd]
 :BNOT reg0_4, ld_dst    is op0_8 = 0xFC; op2_6 = 0b11011 & ld0_2 != 0b11 & ld0_2; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 0; ] {
-	local bitmask:1 = 1 << (reg0_4:1 & 7);
-	*:1 ld_dst = (*:1 ld_dst) ^ bitmask;
+	*:4 ld_dst = (*:4 ld_dst) ^ (1 << (reg0_4 & 31));
 }
 
 ## BNOT #IMM:5, reg
@@ -717,7 +640,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 ## BNOT reg, reg
 :BNOT reg0_4, reg4_4    is op0_8 = 0xFC; op2_6 = 0b11011 & ld0_2 = 0b11; reg4_4 & reg0_4 {
-	reg4_4 = reg4_4 ^ (1 << (reg0_4 & 31));
+	reg4_4 = reg4_4 ^ (reg0_4 & 31);
 }
 
 
@@ -754,6 +677,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 # BRK - unconditional trap
 :BRK is op0_8 = 0x00 {
+	packPSW();
 	local tmp0 = PSW;
 	$(U_flag) = 0;
 	$(I_flag) = 0;
@@ -775,8 +699,8 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 ## BSET Rs, dsp[Rd]
 :BSET reg0_4, ld_dst    is op0_8 = 0xFC; op2_6 = 0b11000 & ld0_2 != 0b11 & ld0_2; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 0; ] {
-	local bitmask:1 = 1 << (reg0_4:1 & 7);
-	*:1 ld_dst = (*:1 ld_dst) | bitmask;
+	local bitmask:4 = 1 << (reg0_4 & 31);
+	*:4 ld_dst = (*:4 ld_dst) | bitmask;
 }
 
 ## BSET #IMM:5, Rd
@@ -913,41 +837,69 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 # DIV
 ## DIV #SIMM, Rd
 :DIV liop, reg0_4    is op0_8 = 0xFD; op4_4 = 0x7 & li2_2 & op0_2 = 0b00; op4_4 = 8 & reg0_4; liop [ mode_li = li2_2; ] {
-	divSigned(reg0_4, liop);
+	if (liop == 0 || (liop == -2147483648 && reg0_4 == -1)) goto <overflow>;
+		reg0_4 = reg0_4 s/ liop;
+		goto <end>;
+	<overflow>
+		$(O_flag) = 1;
+	<end>
 }
 
 ## DIV dsp[Rs].memex, Rd
 ## when memex == UB or src == Rs
 :DIV ld_src, reg0_4    is op0_8 = 0xFC; op2_6 = 0b1000 & ld0_2; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = 4; ] {
-	divSigned(reg0_4, ld_src);
+	if (ld_src == 0 || (ld_src == -2147483648 && reg0_4 == -1)) goto <overflow>;
+		reg0_4 = reg0_4 s/ ld_src;
+		goto <end>;
+	<overflow>
+		$(O_flag) = 1;
+	<end>
 }
 
 ## when memex != UB
 :DIV  ld_src, reg0_4    is op0_8 = 0x06; mi6_2 & op2_4 = 0b1000 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x08; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = mi6_2; ] {
-	divSigned(reg0_4, ld_src);
+	if (ld_src == 0 || (ld_src == -2147483648 && reg0_4 == -1)) goto <overflow>;
+		reg0_4 = reg0_4 s/ ld_src;
+		goto <end>;
+	<overflow>
+		$(O_flag) = 1;
+	<end>
 }
 
 
 # DIVU
 ## DIVU #SIMM, Rd
 :DIVU liop, reg0_4    is op0_8 = 0xFD; op4_4 = 0x7 & li2_2 & op0_2 = 0b00; op4_4 = 0x9 & reg0_4; liop [ mode_li = li2_2; ] {
-	divUnsigned(reg0_4, liop);
+	if (liop == 0) goto <overflow>;
+		reg0_4 = reg0_4 / liop;
+		goto <end>;
+	<overflow>
+		$(O_flag) = 1;
+	<end>
 }
 
 ## DIVU dsp[Rs].memex, Rd
 ## when memex == UB or src == Rs
 :DIVU ld_src, reg0_4    is op0_8 = 0xFC; op2_6 = 0b1001 & ld0_2; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = 4; ] {
-	divUnsigned(reg0_4, ld_src);
+	if (ld_src == 0) goto <overflow>;
+		reg0_4 = reg0_4 / ld_src;
+		goto <end>;
+	<overflow>
+		$(O_flag) = 1;
+	<end>
 }
 
 ## when memex != UB
 :DIVU ld_src, reg0_4    is op0_8 = 0x06; mi6_2 & op2_4 = 0b1000 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x09; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = mi6_2; ] {
-	divUnsigned(reg0_4, ld_src);
+	if (ld_src == 0) goto <overflow>;
+		reg0_4 = reg0_4 / ld_src;
+		goto <end>;
+	<overflow>
+		$(O_flag) = 1;
+	<end>
 }
 
 
-# EMACA - TODO
-# EMSBA - TODO
 
 
 # EMUL src, dest (dest2:dest = dest * src)
@@ -978,7 +930,6 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 }
 
 
-# EMULA - TODO
 
 
 # EMULU
@@ -1123,22 +1074,23 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 # FTOI - float to signed integer p. 103
 :FTOI ld_src, reg0_4    is op0_8 = 0xFC; op2_6 = 0b100101 & ld0_2; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = 0x2; ] {
-    # TODO: FPSW flags. Always rounds towards 0 (RXv1 manual: FTOI/FTOU)
-    reg0_4 = trunc(ld_src);
+    # TODO: FPSW flags, rounding
+    reg0_4 = round(ld_src);
     setResultFlags(reg0_4);
 }
 
 
 # FTOU - float to unsigned integer p. 106
 :FTOU ld_src, reg0_4    is op0_8 = 0xFC; op2_6 = 0b101001 & ld0_2; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = 0x2; ] {
-    # TODO: FPSW flags. Always rounds towards 0 (RXv1 manual: FTOI/FTOU)
-    reg0_4 = trunc(ld_src);
+    # TODO: FPSW flags, rounding
+    reg0_4 = round(ld_src);
     setResultFlags(reg0_4);
 }
 
 
 # INT
 :INT "#"^imm8    is op0_8 = 0x75; op0_8 = 0x60; imm8 {
+    packPSW();
     local tmp_psw:4 = PSW;
     $(U_flag) = 0;
     $(I_flag) = 0;
@@ -1171,68 +1123,60 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 # JMP
 :JMP reg0_4    is op0_8 = 0x7F; op4_4 = 0x0 & reg0_4 {
-	call [reg0_4];
+	goto [reg0_4];
 }
 
 
 # JSR - jump to subroutine
 :JSR reg0_4    is op0_8 = 0x7F; op4_4 = 0x1 & reg0_4 {
+	local target:4 = reg0_4;
 	local tmp:4 = inst_next;
 	push32(tmp);
-	call [reg0_4];
+	call [target];
 }
 
 
-# MACHI - TODO
-# MACLH - TODO
-# MACLO - TODO
 
 
 # MAX - max value select
 ## MAX #SIMM, Rd
 :MAX liop, reg0_4    is op0_8 = 0xFD; op4_4 = 0x7 & li2_2 & op0_2 = 0b00; op4_4 = 0x4 & reg0_4; liop [ mode_li = li2_2; ] {
-	if (liop s<= reg0_4) goto <skip>;
-		reg0_4 = liop;
-	<skip>
+	local gt:1 = liop s> reg0_4;
+	reg0_4 = (zext(gt) * liop) + (zext(!gt) * reg0_4);
 }
 
 ## MAX dsp[Rs], Rd
 ## when memex == UB or src == Rs
 :MAX ld_src, reg0_4    is op0_8 = 0xFC; op2_6 = 0b100 & ld0_2; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = 4; ] {
-	if (ld_src s<= reg0_4) goto <skip>;
-		reg0_4 = ld_src;
-	<skip>
+	local gt:1 = ld_src s> reg0_4;
+	reg0_4 = (zext(gt) * ld_src) + (zext(!gt) * reg0_4);
 }
 
 ## when memex != UB
-:MAX ld_src, reg0_4    is op0_8 = 0x06; mi6_2 & op2_4 = 0b1000 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x04; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = mi6_2; ] {
-	if (ld_src s<= reg0_4) goto <skip>;
-		reg0_4 = ld_src;
-	<skip>
+:MAX ld_src, reg0_4    is op0_8 = 0x06; mi6_2 & op2_4 = 0b1000 & ld0_2; op0_8 = 0x04; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = mi6_2; ] {
+	local gt:1 = ld_src s> reg0_4;
+	reg0_4 = (zext(gt) * ld_src) + (zext(!gt) * reg0_4);
 }
 
 
 # MIN
 ## MIN #SIMM, Rd
 :MIN liop, reg0_4    is op0_8 = 0xFD; op4_4 = 0x7 & li2_2 & op0_2 = 0b00; op4_4 = 0x5 & reg0_4; liop [ mode_li = li2_2; ] {
-	if (liop s>= reg0_4) goto <skip>;
-		reg0_4 = liop;
-	<skip>
+	local lt:1 = liop s< reg0_4;
+	reg0_4 = (zext(lt) * liop) + (zext(!lt) * reg0_4);
 }
 
 ## MIN dsp[Rs], Rd
 ## when memex == UB or src == Rs
 :MIN ld_src, reg0_4    is op0_8 = 0xFC; op2_6 = 0b101 & ld0_2; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = 4; ] {
-	if (ld_src s>= reg0_4) goto <skip>;
-		reg0_4 = ld_src;
-	<skip>
+	local lt:1 = ld_src s< reg0_4;
+	reg0_4 = (zext(lt) * ld_src) + (zext(!lt) * reg0_4);
 }
 
 ## when memex != UB
-:MIN ld_src, reg0_4    is op0_8 = 0x06; mi6_2 & op2_4 = 0b1000 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x05; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = mi6_2; ] {
-	if (ld_src s>= reg0_4) goto <skip>;
-		reg0_4 = ld_src;
-	<skip>
+:MIN ld_src, reg0_4    is op0_8 = 0x06; mi6_2 & op2_4 = 0b1000 & ld0_2; op0_8 = 0x05; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = mi6_2; ] {
+	local lt:1 = ld_src s< reg0_4;
+	reg0_4 = (zext(lt) * ld_src) + (zext(!lt) * reg0_4);
 }
 
 
@@ -1411,9 +1355,6 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 }
 
 
-## MSBHI
-## MSBLH
-## MSBLO
 
 
 ## MUL
@@ -1444,46 +1385,53 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 }
 
 
-## MULHI
-## MULLH
-## MULLO
-## MVFACGU
-## MVFACHI
-## MVFACLO
-## MVFACMI
 
 
 ## MVFC - transfer from control register
 :MVFC cr4_4, reg0_4    is op0_8 = 0xFD; op0_8 = 0x6A; cr4_4 & reg0_4 {
     reg0_4 = cr4_4;
 }
+:MVFC cr4_4, reg0_4    is op0_8 = 0xFD; op0_8 = 0x6A; cr4_4 & op4_4 = 0 & reg0_4 {
+    packPSW();
+    reg0_4 = PSW;
+}
 
 
-## MVTACGU
+## MVTACGU - move to accumulator guard bits (RXv2)
+:MVTACGU reg0_4, adest7_1    is op0_8 = 0xFD; op0_8 = 0x17; adest7_1 & adest7_1=0 & op4_3 = 0x3 & reg0_4 { A0G = reg0_4:1; }
+:MVTACGU reg0_4, adest7_1    is op0_8 = 0xFD; op0_8 = 0x17; adest7_1 & adest7_1=1 & op4_3 = 0x3 & reg0_4 { A1G = reg0_4:1; }
 
 
 ## MVTACHI - move high-order long to accumulator
 :MVTACHI reg0_4, adest7_1    is op0_8 = 0xFD; op0_8 = 0x17; adest7_1 & op4_3 = 0x0 & reg0_4 {
-    #adest7_1(4) = reg0_4;
+    adest7_1 = (adest7_1 & 0xFFFFFFFF) | (zext(reg0_4) << 32);
 }
 
 
 ## MVTACLO
 :MVTACLO reg0_4, adest7_1    is op0_8 = 0xFD; op0_8 = 0x17; adest7_1 & op4_3 = 0x1 & reg0_4 {
-    #adest7_1:4 = reg0_4;
+    adest7_1 = (adest7_1 & 0xFFFFFFFF00000000) | zext(reg0_4);
 }
 
 
 ## MVTC - transfer to control register
 ## TODO: handle user mode vs supervisor mode
 ### (1) MVTC #SIMM, Rx
-:MVTC liop, cr0_4    is op0_8 = 0xFD; op4_4 = 0x7 & li2_2 & op0_2 = 0b11; op4_4 = 0x0 & op0_4 != 0b1 & cr0_4; liop [ mode_li = li2_2; ] {
+:MVTC liop, cr0_4    is op0_8 = 0xFD; op4_4 = 0x7 & li2_2 & op0_2 = 0b11; op4_4 = 0x0 & op0_4 > 0b1 & cr0_4; liop [ mode_li = li2_2; ] {
     cr0_4 = liop;
+}
+:MVTC liop, cr0_4    is op0_8 = 0xFD; op4_4 = 0x7 & li2_2 & op0_2 = 0b11; op4_4 = 0x0 & op0_4 = 0 & cr0_4; liop [ mode_li = li2_2; ] {
+    PSW = liop;
+    unpackPSW();
 }
 
 ### (2) MVTC Rs, Rx
 :MVTC reg4_4, cr0_4    is op0_8 = 0xFD; op0_8 = 0x68; reg4_4 & cr0_4 {
     cr0_4 = reg4_4;
+}
+:MVTC reg4_4, cr0_4    is op0_8 = 0xFD; op0_8 = 0x68; reg4_4 & op0_4 = 0 & cr0_4 {
+    PSW = reg4_4;
+    unpackPSW();
 }
 
 
@@ -1572,13 +1520,111 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 
 ## POPC - pop to control register
-:POPC cr0_4    is op0_8 = 0x7E; op4_4 = 0xE & op0_4 != 0b1 & cr0_4 {
+:POPC cr0_4    is op0_8 = 0x7E; op4_4 = 0xE & op0_4 > 0b1 & cr0_4 {
     pop32(cr0_4);
+}
+:POPC cr0_4    is op0_8 = 0x7E; op4_4 = 0xE & op0_4 = 0 & cr0_4 {
+    pop32(PSW);
+    unpackPSW();
 }
 
 
-## POPM - pop multiple p. 151
-:POPM reg4_4^"-"^reg0_4    is op0_8 = 0x6F; op4_4 > 0 & op0_4 > op4_4 & op4_4 & op0_4 & reg4_4 & reg0_4 & popregs { }
+## Register-range helpers for PUSHM / POPM / RTSD: one subtable per register that
+## pushes/pops it when it lies in [reg4_4, reg0_4] of the current byte, so the
+## generated p-code is straight-line.
+pushm_r1: is op4_4 <= 1 & op0_4 >= 1 { push32(R1); }
+pushm_r1: is op0_4 < 1 { }
+pushm_r1: is op4_4 > 1 & op0_4 >= 1 { }
+pushm_r2: is op4_4 <= 2 & op0_4 >= 2 { push32(R2); }
+pushm_r2: is op0_4 < 2 { }
+pushm_r2: is op4_4 > 2 & op0_4 >= 2 { }
+pushm_r3: is op4_4 <= 3 & op0_4 >= 3 { push32(R3); }
+pushm_r3: is op0_4 < 3 { }
+pushm_r3: is op4_4 > 3 & op0_4 >= 3 { }
+pushm_r4: is op4_4 <= 4 & op0_4 >= 4 { push32(R4); }
+pushm_r4: is op0_4 < 4 { }
+pushm_r4: is op4_4 > 4 & op0_4 >= 4 { }
+pushm_r5: is op4_4 <= 5 & op0_4 >= 5 { push32(R5); }
+pushm_r5: is op0_4 < 5 { }
+pushm_r5: is op4_4 > 5 & op0_4 >= 5 { }
+pushm_r6: is op4_4 <= 6 & op0_4 >= 6 { push32(R6); }
+pushm_r6: is op0_4 < 6 { }
+pushm_r6: is op4_4 > 6 & op0_4 >= 6 { }
+pushm_r7: is op4_4 <= 7 & op0_4 >= 7 { push32(R7); }
+pushm_r7: is op0_4 < 7 { }
+pushm_r7: is op4_4 > 7 & op0_4 >= 7 { }
+pushm_r8: is op4_4 <= 8 & op0_4 >= 8 { push32(R8); }
+pushm_r8: is op0_4 < 8 { }
+pushm_r8: is op4_4 > 8 & op0_4 >= 8 { }
+pushm_r9: is op4_4 <= 9 & op0_4 >= 9 { push32(R9); }
+pushm_r9: is op0_4 < 9 { }
+pushm_r9: is op4_4 > 9 & op0_4 >= 9 { }
+pushm_r10: is op4_4 <= 10 & op0_4 >= 10 { push32(R10); }
+pushm_r10: is op0_4 < 10 { }
+pushm_r10: is op4_4 > 10 & op0_4 >= 10 { }
+pushm_r11: is op4_4 <= 11 & op0_4 >= 11 { push32(R11); }
+pushm_r11: is op0_4 < 11 { }
+pushm_r11: is op4_4 > 11 & op0_4 >= 11 { }
+pushm_r12: is op4_4 <= 12 & op0_4 >= 12 { push32(R12); }
+pushm_r12: is op0_4 < 12 { }
+pushm_r12: is op4_4 > 12 & op0_4 >= 12 { }
+pushm_r13: is op4_4 <= 13 & op0_4 >= 13 { push32(R13); }
+pushm_r13: is op0_4 < 13 { }
+pushm_r13: is op4_4 > 13 & op0_4 >= 13 { }
+pushm_r14: is op4_4 <= 14 & op0_4 >= 14 { push32(R14); }
+pushm_r14: is op0_4 < 14 { }
+pushm_r14: is op4_4 > 14 & op0_4 >= 14 { }
+pushm_r15: is op4_4 <= 15 & op0_4 >= 15 { push32(R15); }
+pushm_r15: is op0_4 < 15 { }
+popm_r1: is op4_4 <= 1 & op0_4 >= 1 { pop32(R1); }
+popm_r1: is op0_4 < 1 { }
+popm_r1: is op4_4 > 1 & op0_4 >= 1 { }
+popm_r2: is op4_4 <= 2 & op0_4 >= 2 { pop32(R2); }
+popm_r2: is op0_4 < 2 { }
+popm_r2: is op4_4 > 2 & op0_4 >= 2 { }
+popm_r3: is op4_4 <= 3 & op0_4 >= 3 { pop32(R3); }
+popm_r3: is op0_4 < 3 { }
+popm_r3: is op4_4 > 3 & op0_4 >= 3 { }
+popm_r4: is op4_4 <= 4 & op0_4 >= 4 { pop32(R4); }
+popm_r4: is op0_4 < 4 { }
+popm_r4: is op4_4 > 4 & op0_4 >= 4 { }
+popm_r5: is op4_4 <= 5 & op0_4 >= 5 { pop32(R5); }
+popm_r5: is op0_4 < 5 { }
+popm_r5: is op4_4 > 5 & op0_4 >= 5 { }
+popm_r6: is op4_4 <= 6 & op0_4 >= 6 { pop32(R6); }
+popm_r6: is op0_4 < 6 { }
+popm_r6: is op4_4 > 6 & op0_4 >= 6 { }
+popm_r7: is op4_4 <= 7 & op0_4 >= 7 { pop32(R7); }
+popm_r7: is op0_4 < 7 { }
+popm_r7: is op4_4 > 7 & op0_4 >= 7 { }
+popm_r8: is op4_4 <= 8 & op0_4 >= 8 { pop32(R8); }
+popm_r8: is op0_4 < 8 { }
+popm_r8: is op4_4 > 8 & op0_4 >= 8 { }
+popm_r9: is op4_4 <= 9 & op0_4 >= 9 { pop32(R9); }
+popm_r9: is op0_4 < 9 { }
+popm_r9: is op4_4 > 9 & op0_4 >= 9 { }
+popm_r10: is op4_4 <= 10 & op0_4 >= 10 { pop32(R10); }
+popm_r10: is op0_4 < 10 { }
+popm_r10: is op4_4 > 10 & op0_4 >= 10 { }
+popm_r11: is op4_4 <= 11 & op0_4 >= 11 { pop32(R11); }
+popm_r11: is op0_4 < 11 { }
+popm_r11: is op4_4 > 11 & op0_4 >= 11 { }
+popm_r12: is op4_4 <= 12 & op0_4 >= 12 { pop32(R12); }
+popm_r12: is op0_4 < 12 { }
+popm_r12: is op4_4 > 12 & op0_4 >= 12 { }
+popm_r13: is op4_4 <= 13 & op0_4 >= 13 { pop32(R13); }
+popm_r13: is op0_4 < 13 { }
+popm_r13: is op4_4 > 13 & op0_4 >= 13 { }
+popm_r14: is op4_4 <= 14 & op0_4 >= 14 { pop32(R14); }
+popm_r14: is op0_4 < 14 { }
+popm_r14: is op4_4 > 14 & op0_4 >= 14 { }
+popm_r15: is op4_4 <= 15 & op0_4 >= 15 { pop32(R15); }
+popm_r15: is op0_4 < 15 { }
+
+## POPM - pop multiple p. 151 (restores from the lowest register up)
+:POPM reg4_4^"-"^reg0_4    is op0_8 = 0x6F; op4_4 > 0 & op0_4 > op4_4 & reg4_4 & reg0_4 & popm_r1 & popm_r2 & popm_r3 & popm_r4 & popm_r5 & popm_r6 & popm_r7 & popm_r8 & popm_r9 & popm_r10 & popm_r11 & popm_r12 & popm_r13 & popm_r14 & popm_r15 {
+    build popm_r1; build popm_r2; build popm_r3; build popm_r4; build popm_r5; build popm_r6; build popm_r7; build popm_r8; build popm_r9; build popm_r10; build popm_r11; build popm_r12; build popm_r13; build popm_r14; build popm_r15;
+}
 
 
 ## PUSH
@@ -1597,16 +1643,16 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 :PUSHC cr0_4    is op0_8 = 0x7E; op4_4 = 0xC & cr0_4 {
     push32(cr0_4);
 }
+:PUSHC cr0_4    is op0_8 = 0x7E; op4_4 = 0xC & op0_4 = 0 & cr0_4 {
+    packPSW();
+    push32(PSW);
+}
 
 
-## PUSHM - save multiple registers p. 154
-:PUSHM reg4_4^"-"^reg0_4    is op0_8 = 0x6E; op4_4 > 0 & op4_4 < op0_4 & op4_4 & op0_4 & reg4_4 & reg0_4 & pushregs { }
-
-
-## RACL
-## RACW
-## RDACL
-## RDACW
+## PUSHM - save multiple registers p. 154 (saves from the highest register down)
+:PUSHM reg4_4^"-"^reg0_4    is op0_8 = 0x6E; op4_4 > 0 & op4_4 < op0_4 & reg4_4 & reg0_4 & pushm_r15 & pushm_r14 & pushm_r13 & pushm_r12 & pushm_r11 & pushm_r10 & pushm_r9 & pushm_r8 & pushm_r7 & pushm_r6 & pushm_r5 & pushm_r4 & pushm_r3 & pushm_r2 & pushm_r1 {
+    build pushm_r15; build pushm_r14; build pushm_r13; build pushm_r12; build pushm_r11; build pushm_r10; build pushm_r9; build pushm_r8; build pushm_r7; build pushm_r6; build pushm_r5; build pushm_r4; build pushm_r3; build pushm_r2; build pushm_r1;
+}
 
 
 ## REVL - reverse longword data
@@ -1628,23 +1674,32 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 }
 
 
-## RMPA
 
 
 ## ROLC - rotation with carry to left
 :ROLC reg0_4    is op0_8 = 0x7E; op4_4 = 0x5 & reg0_4 {
-    local cin:4 = zext($(C_flag));
-    $(C_flag) = reg0_4[31,1];
-    reg0_4 = (reg0_4 << 1) | cin;
+    local highbit:1 = reg0_4[31,1];
+    $(C_flag) = highbit;
+    reg0_4 = reg0_4 << 1;
+
+    if (highbit == 0) goto <end>;
+    reg0_4 = reg0_4 | 1;
+
+    <end>
     setResultFlags(reg0_4);
 }
 
 
-## RORC - rotation with carry to right (C -> MSB, LSB -> C)
+## RORC - rotation with carry to right
 :RORC reg0_4    is op0_8 = 0x7E; op4_4 = 0x4 & reg0_4 {
-    local cin:4 = zext($(C_flag));
-    $(C_flag) = reg0_4[0,1];
-    reg0_4 = (reg0_4 >> 1) | (cin << 31);
+    local lowbit:1 = reg0_4[0,1];
+    $(C_flag) = lowbit;
+    reg0_4 = reg0_4 >> 1;
+
+    if (lowbit == 0) goto <end>;
+    reg0_4[31,1] = 1;
+
+    <end>
     setResultFlags(reg0_4);
 }
 
@@ -1703,6 +1758,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 :RTE     is op0_8 = 0x7F; op0_8 = 0x95 {
     pop32(PC);
     pop32(PSW);
+    unpackPSW();
     $(LI_flag) = 0;
     return [PC];
 }
@@ -1711,6 +1767,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 ## RTFI - return from fast interrupt
 :RTFI     is op0_8 = 0x7F; op0_8 = 0x94 {
     PSW = BPSW;
+    unpackPSW();
     PC = BPC;
     $(LI_flag) = 0;
     return [PC];
@@ -1733,11 +1790,9 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 }
 
 ### (2) RTSD src, Rd-Rd2
-:RTSD "#"^imm, reg4_4^"-"^reg0_4    is op0_8 = 0x3F; op4_4 > 0 & op0_4 >= op4_4 & op4_4 & op0_4 & reg4_4 & reg0_4 & popregs; imm8 [ imm = imm8 * 4; ] {
-    # imm covers the saved registers too; release only the locals before popping Rd..Rd2
+:RTSD "#"^imm, reg4_4^"-"^reg0_4    is op0_8 = 0x3F; (op4_4 > 0 & op0_4 >= op4_4 & op4_4 & op0_4 & reg4_4 & reg0_4 & popm_r1 & popm_r2 & popm_r3 & popm_r4 & popm_r5 & popm_r6 & popm_r7 & popm_r8 & popm_r9 & popm_r10 & popm_r11 & popm_r12 & popm_r13 & popm_r14 & popm_r15); imm8 [ imm = imm8 * 4; ] {
     SP = SP + (imm - (op0_4 - op4_4 + 1) * 4);
-
-    build popregs;
+    build popm_r1; build popm_r2; build popm_r3; build popm_r4; build popm_r5; build popm_r6; build popm_r7; build popm_r8; build popm_r9; build popm_r10; build popm_r11; build popm_r12; build popm_r13; build popm_r14; build popm_r15;
     pop32(PC);
     return [PC];
 }
@@ -1754,25 +1809,35 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 
 
 ## SATR - saturation of signed 64-bit data for RMPA
-:SATR    is op0_8 = 0x7F; op0_8 = 0x93 unimpl
+:SATR    is op0_8 = 0x7F; op0_8 = 0x93 { satr(); }
 
 
 ## SBB - subtraction with borrow
 ### (1) SBB Rs, Rd
 :SBB reg4_4, reg0_4    is op0_8 = 0xFC; op0_8 = 0x03; reg4_4 & reg0_4 {
-    subWithBorrow(reg0_4, reg4_4);
+    local tmp:4 = reg4_4 - zext(($(C_flag) == 0));
+    setSubtractFlags(reg0_4, tmp);
+    setSubtractOverflowFlags(reg0_4, tmp);
+    reg0_4 = reg0_4 - tmp;
+    setResultFlags(reg0_4);
 }
 
 
 ### (2) SBB dsp[Rs], Rd
 :SBB ld_src, reg0_4    is op0_8 = 0x06; op2_6 = 0b101000 & ld0_2 < 3 & ld0_2; op0_8 = 0x00; reg0_4 ... & ld_src [ mode_ld = ld0_2; mode_mi = 0x2; ] {
-    subWithBorrow(reg0_4, ld_src);
+    local tmp:4 = ld_src - zext(($(C_flag) == 0));
+    setSubtractFlags(reg0_4, tmp);
+    setSubtractOverflowFlags(reg0_4, tmp);
+    reg0_4 = reg0_4 - tmp;
+    setResultFlags(reg0_4);
 }
 
 
-## SCCnd - condition setting: dest = Cnd ? 1 : 0 (always written; cc is a value, not a branch)
+## SCCnd - condition setting
 ### (1.1) SCCnd.L Rd
-:SC^cc^".L" reg4_4    is op0_8 = 0xFC; op4_4 = 0xD & sz2_2 = 0b10 & ld0_2 = 0b11; (op0_4 & cc & reg4_4) [ cc_val = op0_4; ] {
+## The condition is displayed with "cc" rather than "COND": COND's p-code skips the rest of the
+## instruction when the condition is false, but SCCnd must store 0 in that case.
+:SC^cc^szdsc reg4_4    is szdsc & op0_8 = 0xFC; op4_4 = 0xD & sz2_2 = 0b10 & sz2_2 & ld0_2 = 0b11; (op0_4 & cc & reg4_4) [ mode_sz = sz2_2; cc_val = op0_4; ] {
     reg4_4 = zext(cc);
 }
 
@@ -1859,7 +1924,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
     local carrybit = (original >> (shift - 1)) & 1;
     reg0_4 = original s>> shift;
     $(C_flag) = carrybit:1;
-    setResultFlags(reg0_4);
+    setResultFlags(reg4_4);
     $(O_flag) = 0;
 }
 
@@ -1867,19 +1932,50 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 ## SHLL - logical and arithmetic shift to the left p. 187
 ### (1) SHLL #IMM:5, Rd
 :SHLL "#"^imm, reg0_4    is op1_7 = 0b110110 & op0_1; op4_4 & reg0_4 [ imm = (op0_1 << 4) + op4_4; ] {
-    local count:4 = imm;
-    shiftLeft(reg0_4, reg0_4, count);
+    local shift = imm:1;
+    local original = reg0_4;
+    local carrybit = (original >> (32 - shift)) & 1;
+    reg0_4 = original << shift;
+    $(C_flag) = carrybit:1;
+    setResultFlags(reg0_4);
+
+    # O is set when the bits shifted out and the result MSB are not all the same, i.e. when the
+    # top (shift + 1) bits of the source are neither all 0 nor all 1 (always clear for shift 0).
+    # Computed without branches so it doesn't get in the way of jump-table recovery.
+    local top:4 = original s>> (31 - zext(shift));
+    $(O_flag) = (top != 0) && (top != 0xFFFFFFFF);
 }
 
 ### (2) SHLL Rs, Rd
 :SHLL reg4_4, reg0_4    is op0_8 = 0xFD; op0_8 = 0x62; reg4_4 & reg0_4 {
-    shiftLeft(reg0_4, reg0_4, reg4_4);
+    local shift = reg4_4 & 31;
+    local original = reg0_4;
+    local carrybit = (original >> (32 - shift)) & 1;
+    reg0_4 = original << shift;
+    $(C_flag) = carrybit:1;
+    setResultFlags(reg0_4);
+
+    # O is set when the bits shifted out and the result MSB are not all the same, i.e. when the
+    # top (shift + 1) bits of the source are neither all 0 nor all 1 (always clear for shift 0).
+    # Computed without branches so it doesn't get in the way of jump-table recovery.
+    local top:4 = original s>> (31 - zext(shift));
+    $(O_flag) = (top != 0) && (top != 0xFFFFFFFF);
 }
 
 ### (3) SHLL #IMM:5, Rs, Rd
 :SHLL "#"^uimm0_5, reg4_4, reg0_4    is op0_8 = 0xFD; op5_3 = 0b110 & uimm0_5; reg4_4 & reg0_4 {
-    local count:4 = uimm0_5;
-    shiftLeft(reg0_4, reg4_4, count);
+    local shift = uimm0_5:1;
+    local original = reg4_4;
+    local carrybit = (original >> (32 - shift)) & 1;
+    reg0_4 = original << shift;
+    $(C_flag) = carrybit:1;
+    setResultFlags(reg0_4);
+
+    # O is set when the bits shifted out and the result MSB are not all the same, i.e. when the
+    # top (shift + 1) bits of the source are neither all 0 nor all 1 (always clear for shift 0).
+    # Computed without branches so it doesn't get in the way of jump-table recovery.
+    local top:4 = original s>> (31 - zext(shift));
+    $(O_flag) = (top != 0) && (top != 0xFFFFFFFF);
 }
 
 
@@ -2011,7 +2107,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
     reg0_4 = liop;
 }
 
-### (2) STNZ Rs, Rd (RXv2; binutils: 1111 1100 0100 1111 rsrc rdst)
+### (2) STNZ Rs, Rd
 :STNZ reg4_4, reg0_4    is op0_8 = 0xFC; op0_8 = 0x4F; reg4_4 & reg0_4 {
     if ($(Z_flag) == 1) goto inst_next;
     reg0_4 = reg4_4;
@@ -2025,7 +2121,7 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
     reg0_4 = liop;
 }
 
-### (2) STZ Rs, Rd (RXv2; binutils: 1111 1100 0100 1011 rsrc rdst)
+### (2) STZ Rs, Rd
 :STZ reg4_4, reg0_4    is op0_8 = 0xFC; op0_8 = 0x4B; reg4_4 & reg0_4 {
     if ($(Z_flag) == 0) goto inst_next;
     reg0_4 = reg4_4;
@@ -2067,103 +2163,126 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 }
 
 
-## SUNTIL.size - search until equal string: while (R3 != 0) { tmp = *R1++; R3--; if (tmp == R2) break; }
-## C and Z from tmp - R2 of the last comparison (S, O unchanged); R3 == 0 on entry leaves registers and flags unchanged (RXv1 manual)
-:SUNTIL^".B"    is op0_8 = 0x7F; op2_6 = 0b100000 & sz0_2 = 0 {
-    local tmp:4 = 0;
-    if (R3 == 0) goto <end>;
+## SUNTIL.size - search until equal string p. 196
+### SUNTIL.B
+:SUNTIL^szdsc    is szdsc & op0_8 = 0x7F; op2_6 = 0b100000 & sz0_2 = 0 & sz0_2 [ mode_sz = sz0_2; ] {
+    local tmp:4;
+    local check_len:1;
     <loop>
+    check_len = (R3 == 0);
+    if (check_len) goto <end>;
         tmp = zext(*:1 R1);
         R1 = R1 + 1;
         R3 = R3 - 1;
-        if (tmp == R2) goto <done>;
-    if (R3 != 0) goto <loop>;
-    <done>
-    # only C and Z change (RXv1 manual flag table: S and O unchanged)
-    $(C_flag) = tmp >= R2;
-    $(Z_flag) = tmp == R2;
+        if (tmp == R2) goto <end>;
+    goto <loop>;
     <end>
 }
 
-:SUNTIL^".W"    is op0_8 = 0x7F; op2_6 = 0b100000 & sz0_2 = 1 {
-    local tmp:4 = 0;
-    if (R3 == 0) goto <end>;
+### SUNTIL.W
+:SUNTIL^szdsc    is szdsc & op0_8 = 0x7F; op2_6 = 0b100000 & sz0_2 = 1 & sz0_2 [ mode_sz = sz0_2; ] {
+    local tmp:4;
+    local check_len:1;
     <loop>
+    check_len = (R3 == 0);
+    if (check_len) goto <end>;
         tmp = zext(*:2 R1);
         R1 = R1 + 2;
         R3 = R3 - 1;
-        if (tmp == R2) goto <done>;
-    if (R3 != 0) goto <loop>;
-    <done>
-    # only C and Z change (RXv1 manual flag table: S and O unchanged)
-    $(C_flag) = tmp >= R2;
-    $(Z_flag) = tmp == R2;
+        if (tmp == R2) goto <end>;
+    goto <loop>;
     <end>
 }
 
-:SUNTIL^".L"    is op0_8 = 0x7F; op2_6 = 0b100000 & sz0_2 = 2 {
-    local tmp:4 = 0;
-    if (R3 == 0) goto <end>;
+### SUNTIL.L
+:SUNTIL^szdsc    is szdsc & op0_8 = 0x7F; op2_6 = 0b100000 & sz0_2 = 2 & sz0_2 [ mode_sz = sz0_2; ] {
+    local tmp:4;
+    local check_len:1;
     <loop>
+    check_len = (R3 == 0);
+    if (check_len) goto <end>;
         tmp = *:4 R1;
         R1 = R1 + 4;
         R3 = R3 - 1;
-        if (tmp == R2) goto <done>;
-    if (R3 != 0) goto <loop>;
-    <done>
-    # only C and Z change (RXv1 manual flag table: S and O unchanged)
-    $(C_flag) = tmp >= R2;
-    $(Z_flag) = tmp == R2;
+        if (tmp == R2) goto <end>;
+    goto <loop>;
     <end>
 }
 
 
-## SWHILE.size - search while equal string: as SUNTIL but stops on the first tmp != R2
+## SWHILE - search while unequal string p. 198
 :SWHILE^".B"    is op0_8 = 0x7F; op2_6 = 0b100001 & sz0_2 = 0 {
-    local tmp:4 = 0;
-    if (R3 == 0) goto <end>;
+    local check_len:1;
+    local tmp:4;
+
     <loop>
+    check_len = (R3 == 0);
+    if (check_len) goto <endloop>;
         tmp = zext(*:1 R1);
         R1 = R1 + 1;
         R3 = R3 - 1;
-        if (tmp != R2) goto <done>;
-    if (R3 != 0) goto <loop>;
-    <done>
-    # only C and Z change (RXv1 manual flag table: S and O unchanged)
-    $(C_flag) = tmp >= R2;
-    $(Z_flag) = tmp == R2;
+        if (R1 != R2) goto <unmatch>;
+    goto <loop>;
+
+    <endloop>
+    $(Z_flag) = 1;
+    $(C_flag) = 1;
+    goto <end>;
+
+    <unmatch>
+    $(Z_flag) = 0;
+    $(C_flag) = ((tmp - R2) s>= 0);
+
     <end>
 }
 
 :SWHILE^".W"    is op0_8 = 0x7F; op2_6 = 0b100001 & sz0_2 = 1 {
-    local tmp:4 = 0;
-    if (R3 == 0) goto <end>;
+    local check_len:1;
+    local tmp:4;
+
     <loop>
+    check_len = (R3 == 0);
+    if (check_len) goto <endloop>;
         tmp = zext(*:2 R1);
-        R1 = R1 + 2;
+        R1 = R1 + 1;
         R3 = R3 - 1;
-        if (tmp != R2) goto <done>;
-    if (R3 != 0) goto <loop>;
-    <done>
-    # only C and Z change (RXv1 manual flag table: S and O unchanged)
-    $(C_flag) = tmp >= R2;
-    $(Z_flag) = tmp == R2;
+        if (R1 != R2) goto <unmatch>;
+    goto <loop>;
+
+    <endloop>
+    $(Z_flag) = 1;
+    $(C_flag) = 1;
+    goto <end>;
+
+    <unmatch>
+    $(Z_flag) = 0;
+    $(C_flag) = ((tmp - R2) s>= 0);
+
     <end>
 }
 
 :SWHILE^".L"    is op0_8 = 0x7F; op2_6 = 0b100001 & sz0_2 = 2 {
-    local tmp:4 = 0;
-    if (R3 == 0) goto <end>;
+    local check_len:1;
+    local tmp:4;
+
     <loop>
+    check_len = (R3 == 0);
+    if (check_len) goto <endloop>;
         tmp = *:4 R1;
-        R1 = R1 + 4;
+        R1 = R1 + 1;
         R3 = R3 - 1;
-        if (tmp != R2) goto <done>;
-    if (R3 != 0) goto <loop>;
-    <done>
-    # only C and Z change (RXv1 manual flag table: S and O unchanged)
-    $(C_flag) = tmp >= R2;
-    $(Z_flag) = tmp == R2;
+        if (R1 != R2) goto <unmatch>;
+    goto <loop>;
+
+    <endloop>
+    $(Z_flag) = 1;
+    $(C_flag) = 1;
+    goto <end>;
+
+    <unmatch>
+    $(Z_flag) = 0;
+    $(C_flag) = ((tmp - R2) s>= 0);
+
     <end>
 }
 
@@ -2212,40 +2331,41 @@ popregs: is popr15 & popr14 & popr13 & popr12 & popr11 & popr10 & popr9 & popr8 
 }
 
 
-## XCHG - exchange values (memory forms: memory extended per memex into Rd, low bytes of Rd stored)
+## XCHG - exchange values p. 204
+### when memex == UB or src == Rs
+#### XCHG Rs, Rd
 :XCHG reg4_4, reg0_4    is op0_8 = 0xFC; op2_6 = 0b10000 & ld0_2 = 0b11; reg4_4 & reg0_4 {
     local tmp:4 = reg4_4;
     reg4_4 = reg0_4;
     reg0_4 = tmp;
 }
 
-# Address of a dsp[Rs].memex operand; the parent sets mode_ld and mode_mi
-xchg_mem: szlddsp^[reg4_4]^szdsc    is reg4_4 & szdsc; szlddsp    { local a:4 = reg4_4 + szlddsp; export a; }
-xchg_src: xchg_mem                  is xchg_mem [ mode_sz = mode_mi; ]  { export xchg_mem; }
+#### XCHG dsp[Rs].UB, Rd
+:XCHG ld_dst, reg0_4    is op0_8 = 0xFC; op2_6 = 0b10000 & ld0_2 < 0b11 & ld0_2; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 4; ] {
+    local tmp:4 = zext(*:1 ld_dst);
+    *:1 ld_dst = reg0_4:1;
+    reg0_4 = tmp;
+}
 
-:XCHG xchg_src, reg0_4    is op0_8 = 0xFC; op2_6 = 0b10000 & ld0_2 < 0b11 & ld0_2; reg0_4 ... & xchg_src [ mode_ld = ld0_2; mode_mi = 4; ] {
-    local tmp:4 = zext(*:1 xchg_src);
-    *:1 xchg_src = reg0_4:1;
+### when memex != UB
+:XCHG ld_dst, reg0_4    is op0_8 = 0x06; mi6_2 = 0 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 0; ] {
+    local tmp:4 = sext(*:1 ld_dst);
+    *:1 ld_dst = reg0_4:1;
     reg0_4 = tmp;
 }
-:XCHG xchg_src, reg0_4    is op0_8 = 0x06; mi6_2 = 0 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & xchg_src [ mode_ld = ld0_2; mode_mi = 0; ] {
-    local tmp:4 = sext(*:1 xchg_src);
-    *:1 xchg_src = reg0_4:1;
+:XCHG ld_dst, reg0_4    is op0_8 = 0x06; mi6_2 = 1 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 1; ] {
+    local tmp:4 = sext(*:2 ld_dst);
+    *:2 ld_dst = reg0_4:2;
     reg0_4 = tmp;
 }
-:XCHG xchg_src, reg0_4    is op0_8 = 0x06; mi6_2 = 1 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & xchg_src [ mode_ld = ld0_2; mode_mi = 1; ] {
-    local tmp:4 = sext(*:2 xchg_src);
-    *:2 xchg_src = reg0_4:2;
+:XCHG ld_dst, reg0_4    is op0_8 = 0x06; mi6_2 = 2 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 2; ] {
+    local tmp:4 = *:4 ld_dst;
+    *:4 ld_dst = reg0_4;
     reg0_4 = tmp;
 }
-:XCHG xchg_src, reg0_4    is op0_8 = 0x06; mi6_2 = 2 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & xchg_src [ mode_ld = ld0_2; mode_mi = 2; ] {
-    local tmp:4 = *:4 xchg_src;
-    *:4 xchg_src = reg0_4;
-    reg0_4 = tmp;
-}
-:XCHG xchg_src, reg0_4    is op0_8 = 0x06; mi6_2 = 3 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & xchg_src [ mode_ld = ld0_2; mode_mi = 3; ] {
-    local tmp:4 = zext(*:2 xchg_src);
-    *:2 xchg_src = reg0_4:2;
+:XCHG ld_dst, reg0_4    is op0_8 = 0x06; mi6_2 = 3 & op2_4 = 0x8 & ld0_2 != 0b11 & ld0_2; op0_8 = 0x10; reg0_4 ... & ld_dst [ mode_ld = ld0_2; mode_mi = 3; ] {
+    local tmp:4 = zext(*:2 ld_dst);
+    *:2 ld_dst = reg0_4:2;
     reg0_4 = tmp;
 }
 
@@ -2272,3 +2392,86 @@ xchg_src: xchg_mem                  is xchg_mem [ mode_sz = mode_mi; ]  { export
     reg0_4 = reg0_4 ^ ld_src;
     setResultFlags(reg0_4);
 }
+
+
+################################################################
+# DSP / accumulator instructions (RXv1, extended in RXv2)
+#
+# The accumulators are 72 bits wide; bits 63..0 live in A0/A1 and the guard
+# bits 71..64 in A0G/A1G. The guard bits are only tracked by MVTACGU/MVFACGU,
+# the multiply-accumulate semantics below operate on the low 64 bits.
+################################################################
+
+## FD (0000 a xxx) Rs Rs2 / FD (0100 a xxx) Rs Rs2
+:MULHI reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b000; reg4_4 & reg0_4 {
+    adest3_1 = (sext(reg4_4[16,16]) * sext(reg0_4[16,16])) << 16;
+}
+:MULLO reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b001; reg4_4 & reg0_4 {
+    adest3_1 = (sext(reg4_4[0,16]) * sext(reg0_4[0,16])) << 16;
+}
+:MULLH reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b010; reg4_4 & reg0_4 {
+    adest3_1 = (sext(reg4_4[0,16]) * sext(reg0_4[16,16])) << 16;
+}
+:EMULA reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b011; reg4_4 & reg0_4 {
+    adest3_1 = sext(reg4_4) * sext(reg0_4);
+}
+:MACHI reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b100; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 + ((sext(reg4_4[16,16]) * sext(reg0_4[16,16])) << 16);
+}
+:MACLO reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b101; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 + ((sext(reg4_4[0,16]) * sext(reg0_4[0,16])) << 16);
+}
+:MACLH reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b110; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 + ((sext(reg4_4[0,16]) * sext(reg0_4[16,16])) << 16);
+}
+:EMACA reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x0 & adest3_1 & op0_3 = 0b111; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 + (sext(reg4_4) * sext(reg0_4));
+}
+:MSBHI reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x4 & adest3_1 & op0_3 = 0b100; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 - ((sext(reg4_4[16,16]) * sext(reg0_4[16,16])) << 16);
+}
+:MSBLO reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x4 & adest3_1 & op0_3 = 0b101; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 - ((sext(reg4_4[0,16]) * sext(reg0_4[0,16])) << 16);
+}
+:MSBLH reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x4 & adest3_1 & op0_3 = 0b110; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 - ((sext(reg4_4[0,16]) * sext(reg0_4[16,16])) << 16);
+}
+:EMSBA reg4_4, reg0_4, adest3_1  is op0_8 = 0xFD; op4_4 = 0x4 & adest3_1 & op0_3 = 0b111; reg4_4 & reg0_4 {
+    adest3_1 = adest3_1 - (sext(reg4_4) * sext(reg0_4));
+}
+
+## MVFACxx #IMM:2, As, Rd  -- FD 1E/1F (a m kk rd); shift = ((i ^ 1) << 1) | m
+## (RXv1 encodes the plain "MVFACxx Rd" forms as shift #0 on A0.)
+macshift: "#"^sh  is op0_1; op6_1 [ sh = ((op0_1 ^ 1) << 1) | op6_1; ] { export *[const]:1 sh; }
+
+:MVFACHI macshift, asrc7_1, reg0_4  is op0_8 = 0xFD; (op1_7 = 0b0001111; asrc7_1 & sz4_2 = 0b00 & reg0_4) & macshift {
+    local tmp:8 = asrc7_1 << macshift;
+    reg0_4 = tmp(4);
+}
+:MVFACMI macshift, asrc7_1, reg0_4  is op0_8 = 0xFD; (op1_7 = 0b0001111; asrc7_1 & sz4_2 = 0b10 & reg0_4) & macshift {
+    local tmp:8 = asrc7_1 << macshift;
+    reg0_4 = tmp(2);
+}
+:MVFACLO macshift, asrc7_1, reg0_4  is op0_8 = 0xFD; (op1_7 = 0b0001111; asrc7_1 & sz4_2 = 0b01 & reg0_4) & macshift {
+    local tmp:8 = asrc7_1 << macshift;
+    reg0_4 = tmp:4;
+}
+:MVFACGU macshift, asrc7_1, reg0_4  is op0_8 = 0xFD; (op1_7 = 0b0001111; asrc7_1 & asrc7_1 = 0 & sz4_2 = 0b11 & reg0_4) & macshift {
+    reg0_4 = sext(A0G);
+}
+:MVFACGU macshift, asrc7_1, reg0_4  is op0_8 = 0xFD; (op1_7 = 0b0001111; asrc7_1 & asrc7_1 = 1 & sz4_2 = 0b11 & reg0_4) & macshift {
+    reg0_4 = sext(A1G);
+}
+
+## RACW / RDACW #IMM:1, A  -- FD 18 (a r 0 i 0000); RACL / RDACL -- FD 19 (...)
+rndimm: "#"^n  is op4_1 [ n = op4_1 + 1; ] { export *[const]:1 n; }
+
+:RACW rndimm, adest7_1   is op0_8 = 0xFD; op0_8 = 0x18; adest7_1 & op6_1 = 0 & op5_1 = 0 & op0_4 = 0 & rndimm { adest7_1 = racw(adest7_1, rndimm); }
+:RDACW rndimm, adest7_1  is op0_8 = 0xFD; op0_8 = 0x18; adest7_1 & op6_1 = 1 & op5_1 = 0 & op0_4 = 0 & rndimm { adest7_1 = rdacw(adest7_1, rndimm); }
+:RACL rndimm, adest7_1   is op0_8 = 0xFD; op0_8 = 0x19; adest7_1 & op6_1 = 0 & op5_1 = 0 & op0_4 = 0 & rndimm { adest7_1 = racl(adest7_1, rndimm); }
+:RDACL rndimm, adest7_1  is op0_8 = 0xFD; op0_8 = 0x19; adest7_1 & op6_1 = 1 & op5_1 = 0 & op0_4 = 0 & rndimm { adest7_1 = rdacl(adest7_1, rndimm); }
+
+## RMPA.size -- 7F 8C..8E
+:RMPA^".B"  is op0_8 = 0x7F; op0_8 = 0x8C { rmpa(1:1); }
+:RMPA^".W"  is op0_8 = 0x7F; op0_8 = 0x8D { rmpa(2:1); }
+:RMPA^".L"  is op0_8 = 0x7F; op0_8 = 0x8E { rmpa(4:1); }
