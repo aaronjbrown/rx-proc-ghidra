@@ -45,10 +45,8 @@ public final class RealisticImage {
      * @param extb     address of the EXTB table the reset stub sets up
      * @param entry    reset entry (the image base: the image does not cover the reset vector)
      * @param code     the whole code section, including {@code islands}
-     * @param islands   data islands inside {@code code} long enough for the model to see (a string pool
-     *                  and a 16-bit table)
-     * @param shortPool a string pool inside {@code code} shorter than the model's switch cost can split
-     *                  off: it is data, but the model absorbs it into the surrounding code
+     * @param islands   data islands inside {@code code}, stored as is (a string pool and a 16-bit table)
+     * @param shortPool a short string pool inside {@code code}, stored as is
      */
     public record Image(byte[] raw, long base, long intb, long extb, long entry, Range stub, Range header,
             Range strings, Range numeric, Range pointers, Range code, List<Range> islands, Range shortPool,
