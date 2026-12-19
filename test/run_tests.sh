@@ -56,7 +56,7 @@ EXT="$STAGE/ext/config/ghidra/ghidra_${GHIDRA_VERSION}_${GHIDRA_RELEASE}/Extensi
 # only remove what this script creates; STAGE itself may be a directory the user chose
 rm -rf "$STAGE/ext" "$STAGE/proj" "$STAGE/zero.bin" "$STAGE"/run-*.log "$STAGE"/sleigh-*.log
 mkdir -p "$EXT/data/languages" "$STAGE/proj"
-cp "$REPO"/data/languages/*.{ldefs,pspec,cspec,opinion,slaspec,sinc} "$EXT/data/languages/"
+cp "$REPO"/data/languages/*.{ldefs,pspec,cspec,opinion,slaspec,sinc,dwarf} "$EXT/data/languages/"
 cp "$REPO/Module.manifest" "$EXT/"
 printf 'name=RX62T\ndescription=RX62T test staging\nauthor=test\ncreatedOn=\nversion=%s\n' "$GHIDRA_VERSION" > "$EXT/extension.properties"
 # shellcheck source=../tools/java_env.sh
