@@ -10,7 +10,7 @@
 //
 // Afterwards: run Analysis > One Shot > Decompiler Parameter ID to store the inferred parameters, then
 // run RxFixSignatures again.
-// Programs whose language is not an rx62t language are refused and left unchanged.
+// Programs whose language is not an RX language are refused and left unchanged.
 //@category RX
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.listing.Function;
@@ -20,8 +20,9 @@ public class RxUnlockSignatures extends GhidraScript {
     @Override
     public void run() throws Exception {
         String lang = currentProgram.getLanguageID().getIdAsString();
-        if (!lang.startsWith("rx62t")) {
-            println("RxUnlockSignatures: language '" + lang + "' is not an rx62t language; nothing changed.");
+        String processor = currentProgram.getLanguage().getProcessor().toString();
+        if (!"RX".equals(processor)) {
+            println("RxUnlockSignatures: language '" + lang + "' is not an RX language; nothing changed.");
             return;
         }
         int unlocked = 0, skipped = 0;

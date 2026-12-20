@@ -45,7 +45,7 @@ if run_install "$REPO" > "$SCRATCH/good.log" 2>&1; then pass "good install exits
 n_backups=$(find "$SCRATCH/backups" -mindepth 1 -maxdepth 1 -type d -name '*-languages.backup-*' | wc -l)
 [ "$n_backups" -eq 1 ] && pass "one backup under BACKUP_ROOT" || fail "expected 1 backup under BACKUP_ROOT, found $n_backups"
 [ -z "$(find "$SCRATCH/ext/data" -name '*backup*')" ] && pass "no backup under EXT/data" || fail "backup found under EXT/data"
-for s in rx62t rx62t_be; do
+for s in rx62t rx62t_be rxv3 rxv3_be; do
     [ -s "$SCRATCH/ext/data/languages/$s.sla" ] && ! echo old | cmp -s - "$SCRATCH/ext/data/languages/$s.sla" \
         && pass "$s.sla compiled" || fail "$s.sla missing or stale"
 done

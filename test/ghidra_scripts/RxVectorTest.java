@@ -10,6 +10,10 @@
 //   expectation-only: nostore (no memory written), nobranch (no BRANCH/CBRANCH/BRANCHIND in p-code),
 //   noemu (decode + nobranch only; for behaviour the emulator cannot model, e.g. divide by zero)
 //   langs: both (default) | le | be
+// Code: the hex bytes are in instruction (fetch) order. For the RX:BE languages (big-endian data,
+// little-endian instructions) they are stored as a big-endian RX holds them: instruction byte A at
+// address A ^ 3 (each 32-bit word byte-reversed); the language's word-swapped fetch reads them back.
+// Flags: C Z S O are the CF/ZF/SF/OF registers when the language has them, else PSW bits 0..3.
 // Memory: the scratch image is 64 KiB of zeros at 0. Vectors use 0x2000-0x3FFF for data; code slots
 // start at 0x4000 (0x20 bytes each), so a run holds at most 1536 vectors per language.
 //@category Test
@@ -42,7 +46,7 @@ public class RxVectorTest extends GhidraScript {
     private static final long LOAD_BASE = 0x4000;   // above the 0x2000-0x3FFF data area
     private static final long IMAGE_END = 0x10000;
     private static final long SLOT = 0x20;
-    private static final String[] FLAGS = { "C", "Z", "S", "O" };   // PSW bits 0..3
+    private static final String[] FLAGS = { "C", "Z", "S", "O" };   // PSW bits 0..3, or CF ZF SF OF
 
     private int pass, fail;
     private String lang;
@@ -82,6 +86,7 @@ public class RxVectorTest extends GhidraScript {
         List<String[]> out = new ArrayList<>();
         out.add(new String[] { "layout", checkLayout() });
         out.add(new String[] { "cspec", checkCspec() });
+        out.add(new String[] { "acc_halves", checkAccHalves() });
         return out;
     }
 
@@ -97,6 +102,22 @@ public class RxVectorTest extends GhidraScript {
             if (regs.contains("R15")) err.append(pm.getName()).append(" takes R15 as an argument; ");
             if (pm.getName().equals("__fastcall") && !regs.equals(List.of("R1", "R2", "R3", "R4")))
                 err.append("__fastcall inputs ").append(regs).append("; ");
+        }
+        return err.length() == 0 ? null : err.toString();
+    }
+
+    /** A0LO/A1LO name the low half of A0/A1 and A0HI/A1HI the high half, in either data byte order. */
+    private String checkAccHalves() {
+        boolean be = currentProgram.getLanguage().isBigEndian();
+        StringBuilder err = new StringBuilder();
+        for (String acc : new String[] { "A0", "A1" }) {
+            ghidra.program.model.lang.Register full = currentProgram.getLanguage().getRegister(acc);
+            ghidra.program.model.lang.Register lo = currentProgram.getLanguage().getRegister(acc + "LO");
+            ghidra.program.model.lang.Register hi = currentProgram.getLanguage().getRegister(acc + "HI");
+            if (full == null || lo == null || hi == null) { err.append(acc).append(" halves missing; "); continue; }
+            long low = full.getOffset() + (be ? 4 : 0), high = full.getOffset() + (be ? 0 : 4);
+            if (lo.getOffset() != low) err.append(acc).append("LO at 0x").append(Long.toHexString(lo.getOffset())).append("; ");
+            if (hi.getOffset() != high) err.append(acc).append("HI at 0x").append(Long.toHexString(hi.getOffset())).append("; ");
         }
         return err.length() == 0 ? null : err.toString();
     }
@@ -153,7 +174,13 @@ public class RxVectorTest extends GhidraScript {
         Address addr = toAddr(addrOff);
         byte[] code = hex(v[1]);
         clearListing(addr, addr.add(SLOT - 1));
-        setBytes(addr, code);
+        if (wordSwappedFetch()) {
+            setBytes(addr, new byte[(int) SLOT]);
+            for (int i = 0; i < code.length; i++) setByte(toAddr((addrOff + i) ^ 3), code[i]);
+        }
+        else {
+            setBytes(addr, code);
+        }
         disassemble(addr);
         Instruction insn = getInstructionAt(addr);
         if (insn == null) return "no instruction decoded";
@@ -269,6 +296,19 @@ public class RxVectorTest extends GhidraScript {
         return b;
     }
 
+    /** RX:BE: big-endian data, little-endian instructions, so code is stored with each word byte-reversed. */
+    private boolean wordSwappedFetch() {
+        var d = currentProgram.getLanguage().getLanguageDescription();
+        return d.getEndian() == ghidra.program.model.lang.Endian.BIG
+            && d.getInstructionEndian() == ghidra.program.model.lang.Endian.LITTLE;
+    }
+
+    /** The flag register (CF ...) when the language keeps the flags in their own registers, else null. */
+    private String flagRegister(String name) {
+        String r = name + "F";
+        return currentProgram.getLanguage().getRegister(r) != null ? r : null;
+    }
+
     private int flagBit(String name) {
         for (int i = 0; i < FLAGS.length; i++) if (FLAGS[i].equals(name)) return i;
         return -1;
@@ -300,7 +340,10 @@ public class RxVectorTest extends GhidraScript {
         String key = p[0];
         long value = num(p[1]);
         int fb = flagBit(key);
-        if (fb >= 0) {
+        if (fb >= 0 && flagRegister(key) != null) {
+            emu.writeRegister(flagRegister(key), value != 0 ? 1 : 0);
+        }
+        else if (fb >= 0) {
             long psw = emu.readRegister("PSW");
             psw = value != 0 ? psw | (1L << fb) : psw & ~(1L << fb);
             emu.writeRegister("PSW", psw);
@@ -339,7 +382,8 @@ public class RxVectorTest extends GhidraScript {
         }
         else if (flagBit(key) >= 0) {
             want = num(p[1]);
-            got = (emu.readRegister("PSW") >> flagBit(key)) & 1;
+            got = flagRegister(key) != null ? emu.readRegister(flagRegister(key)) & 0xFF
+                : (emu.readRegister("PSW") >> flagBit(key)) & 1;
         }
         else if (key.startsWith("mem")) {
             int bits = Integer.parseInt(key.substring(3, key.indexOf('[')));

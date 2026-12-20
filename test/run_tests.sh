@@ -3,7 +3,8 @@
 # p-code vector suite (test/vectors/*.vec) headlessly under every language id in rx62t.ldefs.
 # The loader/analyzer jar is built from src/main/java into the staged extension, and the test sources
 # (src/test/java) into lib/RX62T-tests.jar of that staged copy only (never installed or released); with
-# no vector-file arguments the loader suite (test/ghidra_scripts/RxLoaderTest.java) runs as well.
+# no vector-file arguments the loader suite (test/ghidra_scripts/RxLoaderTest.java) and the RX:BE
+# end-to-end checks (test/ghidra_scripts/RxBigEndianTest.java) run as well.
 # The user's installed extension is never touched: Ghidra runs with
 # -Dapplication.settingsdir pointing at the staging directory.
 #
@@ -56,7 +57,7 @@ EXT="$STAGE/ext/config/ghidra/ghidra_${GHIDRA_VERSION}_${GHIDRA_RELEASE}/Extensi
 # only remove what this script creates; STAGE itself may be a directory the user chose
 rm -rf "$STAGE/ext" "$STAGE/proj" "$STAGE/zero.bin" "$STAGE"/run-*.log "$STAGE"/sleigh-*.log
 mkdir -p "$EXT/data/languages" "$STAGE/proj"
-cp "$REPO"/data/languages/*.{ldefs,pspec,cspec,opinion,slaspec,sinc} "$EXT/data/languages/"
+cp "$REPO"/data/languages/*.{ldefs,pspec,cspec,opinion,slaspec,sinc,dwarf} "$EXT/data/languages/"
 cp "$REPO/Module.manifest" "$EXT/"
 printf 'name=RX62T\ndescription=RX62T test staging\nauthor=test\ncreatedOn=\nversion=%s\n' "$GHIDRA_VERSION" > "$EXT/extension.properties"
 # shellcheck source=../tools/java_env.sh
@@ -112,6 +113,13 @@ if [ $# -eq 0 ]; then
         -noanalysis -deleteProject -scriptPath "$REPO/test/ghidra_scripts;$REPO/ghidra_scripts" \
         -postScript RxLoaderTest.java > "$log" 2>&1 || true
     tally loader "$log"
+    # RX:BE end to end: decode, save and reopen, auto-analysis with the RX analyzers, emulators
+    log="$STAGE/run-be.log"
+    run_ghidra analyzeHeadless "$STAGE/proj" "pbe" \
+        -import "$STAGE/zero.bin" -loader BinaryLoader -loader-baseAddr 0 -processor "${IDS[0]}" \
+        -noanalysis -deleteProject -scriptPath "$REPO/test/ghidra_scripts" \
+        -postScript RxBigEndianTest.java > "$log" 2>&1 || true
+    tally be-e2e "$log"
 fi
 
 echo "RXTEST TOTAL pass=$total_pass fail=$total_fail (languages: ${IDS[*]})"

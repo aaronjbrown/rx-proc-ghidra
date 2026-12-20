@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Aaron Brown
-// Headless tests for the "RX62T Raw Binary" loader (rx62t.RX62TLoader) and the "RX62T Platform Setup"
+// Headless tests for the "RX Raw Binary" loader (rx62t.RX62TLoader) and the "RX Platform Setup"
 // analyzer (rx62t.RX62TAnalyzer), both from the staged extension jar.
+// Big-endian images are synthetic device images: code words byte-reversed (instruction byte A stored at
+// A ^ 3), data big-endian. The loader keeps them as stored and the RX:BE languages fetch through A ^ 3.
 // Each case loads a synthetic image in-process through ProgramLoader and checks the resulting program;
 // analyzer cases then run RX62TAnalyzer.added over all of memory.
 // Results are printed as "RXTEST PASS|FAIL loader:<case> ..." and "RXTEST SUMMARY loader pass= fail=".
@@ -37,14 +39,14 @@ import java.util.HexFormat;
 import java.util.List;
 import ghidra.program.model.symbol.SymbolIterator;
 import rx62t.RX62TAnalyzer;
-import rx62t.RX62TBEClassifier;
 import rx62t.RX62TBEUtils;
 import rx62t.RX62TLoader;
 import rx62t.RealisticImage;
 
 public class RxLoaderTest extends GhidraScript {
 
-    private static final String LE = "rx62t:LE:32:default", BE = "rx62t:BE:32:default";
+    private static final String LE = "RX:LE:32:RXv3", BE = "RX:BE:32:RXv3";
+    private static final String LE2 = "RX:LE:32:RXv2", BE2 = "RX:BE:32:RXv2";
     private static final long STUB_BASE = 0xFFCFFF00L;
     /** MOV.L #0xFFD00000,R1; MVTC R1,INTB; 3 x NOP (instruction byte order, before swapping). */
     private static final byte[] STUB = bytes(0xFB, 0x12, 0x00, 0x00, 0xD0, 0xFF, 0xFD, 0x68, 0x1C, 3, 3, 3);
@@ -55,10 +57,9 @@ public class RxLoaderTest extends GhidraScript {
     public void run() throws Exception {
         caseRun("le_verbatim", this::leVerbatim);
         caseRun("be_entry_vector", this::beEntryVector);
-        caseRun("be_fixed_vectors_unswapped", this::beFixedVectorsUnswapped);
         caseRun("be_entry_fallback", this::beEntryFallback);
-        caseRun("be_matches_classifier", this::beMatchesClassifier);
-        caseRun("be_pointer_table_unswapped", this::bePointerTableUnswapped);
+        caseRun("be_verbatim", this::beVerbatim);
+        caseRun("be_decodes_word_swapped", this::beDecodesWordSwapped);
         caseRun("be_odd_length", this::beOddLength);
         caseRun("options_validation", this::optionsValidation);
         caseRun("load_checks_options", this::loadChecksOptions);
@@ -105,6 +106,7 @@ public class RxLoaderTest extends GhidraScript {
         caseRun("analyzer_code_ptrs_two_gaps", this::analyzerCodePtrsTwoGaps);
         caseRun("analyzer_code_ptrs_skips_code", this::analyzerCodePtrsSkipsCode);
         caseRun("realistic_image_end_to_end", this::realisticImageEndToEnd);
+        caseRun("be_auto_analysis_with_vector_tables", this::beAutoAnalysisWithVectorTables);
         caseRun("loadspec_prefers_be", () -> loadSpecs(intbImage(), BE));
         caseRun("loadspec_prefers_le", () -> loadSpecs(leStubImage(), LE));
         caseRun("loadspec_short_file", () -> loadSpecs(new byte[3], null));
@@ -150,33 +152,18 @@ public class RxLoaderTest extends GhidraScript {
         return withProgram("be_entry_vector", entryVectorImage(), BE, 0xFFFFFF00L, p -> checkEntry(p, 0xFFFFFF10L));
     }
 
-    /** The fixed vector table 0xFFFFFF80..0xFFFFFFFF is never word-swapped. */
-    private String beFixedVectorsUnswapped() throws Exception {
-        byte[] img = entryVectorImage();
-        long base = 0xFFFFFF00L;
-        byte[] fetch = RX62TBEClassifier.buildFetchOrderImage(img, RX62TBEClassifier.classify(img, base), base);
-        return withProgram("be_fixed_vectors_unswapped", img, BE, base, p -> {
-            byte[] got = memBytes(p, base, img.length);
-            if (!Arrays.equals(got, 0x80, 0x100, img, 0x80, 0x100))
-                return "fixed vector table changed: " + HexFormat.of().formatHex(got, 0x80, 0x100);
-            if (!Arrays.equals(got, 0, 0x80, fetch, 0, 0x80)) return "bytes below 0xFFFFFF80 differ from buildFetchOrderImage";
-            return checkEntry(p, 0xFFFFFF10L);
-        });
-    }
-
     private String beEntryFallback() throws Exception {
         return withProgram("be_entry_fallback", new byte[0x100], BE, 0xFFF80000L, p -> checkEntry(p, 0xFFF80000L));
     }
 
-    private String beMatchesClassifier() throws Exception {
+    /** A big-endian image is loaded as stored; the program's FileBytes are the file. */
+    private String beVerbatim() throws Exception {
         byte[] img = ptrTableImage();
-        byte[] want = RX62TBEClassifier.buildFetchOrderImage(img, RX62TBEClassifier.classify(img, STUB_BASE), STUB_BASE);
-        return withProgram("be_matches_classifier", img, BE, STUB_BASE, p -> {
+        return withProgram("be_verbatim", img, BE, STUB_BASE, p -> {
             String err = checkBlock(p, STUB_BASE, img.length);
             if (err != null) return err;
             byte[] got = memBytes(p, STUB_BASE, img.length);
-            if (!Arrays.equals(got, want)) return "memory differs from buildFetchOrderImage at " + firstDiff(got, want);
-            if (!Arrays.equals(Arrays.copyOf(got, STUB.length), STUB)) return "reset stub not in fetch order";
+            if (!Arrays.equals(got, img)) return "memory differs from the file at " + firstDiff(got, img);
             List<ghidra.program.database.mem.FileBytes> fbs = p.getMemory().getAllFileBytes();
             if (fbs.size() != 1) return "FileBytes count " + fbs.size();
             byte[] orig = new byte[img.length];
@@ -186,13 +173,25 @@ public class RxLoaderTest extends GhidraScript {
         });
     }
 
-    private String bePointerTableUnswapped() throws Exception {
-        byte[] img = ptrTableImage();
-        return withProgram("be_pointer_table_unswapped", img, BE, STUB_BASE, p -> {
-            byte[] got = memBytes(p, STUB_BASE + 0x540, 64);
-            byte[] want = Arrays.copyOfRange(img, 0x540, 0x580);
-            return Arrays.equals(got, want) ? null : "pointer table words changed: " + HexFormat.of().formatHex(got);
-        });
+    /** The stored (word-swapped) reset stub disassembles through the RX:BE fetch, in both RX:BE variants. */
+    private String beDecodesWordSwapped() throws Exception {
+        for (String lang : List.of(BE, BE2)) {
+            String err = withProgram("be_decodes_word_swapped", stubImage(), lang, STUB_BASE, p -> {
+                int tx = p.startTransaction("disassemble");
+                try {
+                    new DisassembleCommand(addr(p, STUB_BASE), null, false).applyTo(p, monitor);
+                }
+                finally {
+                    p.endTransaction(tx, true);
+                }
+                Instruction i = p.getListing().getInstructionAt(addr(p, STUB_BASE));
+                if (i == null || !i.toString().equals("MOV.L #0xffd00000,R1")) return "at base: " + i;
+                Instruction j = i.getNext();
+                return j != null && j.toString().equals("MVTC R1,INTB") ? null : "second: " + j;
+            });
+            if (err != null) return lang + ": " + err;
+        }
+        return null;
     }
 
     private String beOddLength() throws Exception {
@@ -201,9 +200,7 @@ public class RxLoaderTest extends GhidraScript {
             String err = checkBlock(p, STUB_BASE, img.length);
             if (err != null) return err;
             byte[] got = memBytes(p, STUB_BASE, img.length);
-            if (!Arrays.equals(Arrays.copyOf(got, STUB.length), STUB)) return "reset stub not in fetch order";
-            byte[] tail = Arrays.copyOfRange(got, 0x100, 0x103), want = Arrays.copyOfRange(img, 0x100, 0x103);
-            return Arrays.equals(tail, want) ? null : "tail " + HexFormat.of().formatHex(tail) + " want " + HexFormat.of().formatHex(want);
+            return Arrays.equals(got, img) ? null : "memory differs from the file at " + firstDiff(got, img);
         });
     }
 
@@ -481,11 +478,10 @@ public class RxLoaderTest extends GhidraScript {
         });
     }
 
-    /** An image already in fetch order (un-swapped beforehand) imported with BinaryLoader gets the same INTB markup. */
+    /** The same image imported with Ghidra's BinaryLoader gets the same INTB markup. */
     private String analyzerBinaryLoader() throws Exception {
         byte[] img = intbImage();
-        byte[] fetch = RX62TBEClassifier.buildFetchOrderImage(img, RX62TBEClassifier.classify(img, STUB_BASE), STUB_BASE);
-        return withProgram("analyzer_binaryloader", fetch, BE, STUB_BASE, BinaryLoader.class, p -> {
+        return withProgram("analyzer_binaryloader", img, BE, STUB_BASE, BinaryLoader.class, p -> {
             if (!BinaryLoader.BINARY_NAME.equals(p.getExecutableFormat())) return "executable format " + p.getExecutableFormat();
             String err = runAnalyzer(p);
             if (err == null) err = checkIntb(p);
@@ -539,7 +535,9 @@ public class RxLoaderTest extends GhidraScript {
         return withProgram("analyzer_ptr_table_skips_straddling_code", ptrTableImage(), BE, STUB_BASE, p -> {
             int tx = p.startTransaction("setup");
             try {
-                p.getMemory().setBytes(addr(p, insn), bytes(0xFB, 0x12)); // MOV.L #imm32,R1 (6 bytes)
+                // MOV.L #imm32,R1 (6 bytes), stored as a big-endian RX holds code: instruction byte A at A ^ 3
+                p.getMemory().setByte(addr(p, insn ^ 3), (byte) 0xFB);
+                p.getMemory().setByte(addr(p, (insn + 1) ^ 3), (byte) 0x12);
                 AddressSet range = new AddressSet(addr(p, insn), addr(p, insn + 5));
                 new DisassembleCommand(range, range, false).applyTo(p, monitor);
             }
@@ -658,8 +656,8 @@ public class RxLoaderTest extends GhidraScript {
             int tx = p.startTransaction("setup");
             try {
                 p.getMemory().createInitializedBlock("extra", addr(p, EXTRA), 0x100, (byte) 0, monitor, false);
-                p.getMemory().setBytes(addr(p, EXTRA), bytes(0xFD, 0x73, 0x0C, (int) fake & 0xFF,
-                        (int) (fake >> 8) & 0xFF, (int) (fake >> 16) & 0xFF, 0)); // MVTC #fake,INTB
+                p.getMemory().setBytes(addr(p, EXTRA), RX62TBEUtils.swapWords(bytes(0xFD, 0x73, 0x0C, (int) fake & 0xFF,
+                        (int) (fake >> 8) & 0xFF, (int) (fake >> 16) & 0xFF, 0, 3))); // MVTC #fake,INTB; NOP (stored BE)
             }
             finally {
                 p.endTransaction(tx, true);
@@ -998,21 +996,20 @@ public class RxLoaderTest extends GhidraScript {
     }
 
     /**
-     * The committed realistic BE image: the {@code flash} block is the classifier's fetch-order image (by
-     * name, so other blocks may exist), and the analyzer lays INTB, EXTB, the pointer table and functions.
+     * The committed realistic BE image: the {@code flash} block holds the file as stored (by name, so other
+     * blocks may exist), and the analyzer lays INTB, EXTB, the pointer table and functions.
      */
     private String realisticImageEndToEnd() throws Exception {
         RealisticImage.Image im = RealisticImage.build();
         byte[] raw = im.raw();
         long base = im.base();
-        byte[] want = RX62TBEClassifier.buildFetchOrderImage(raw, RX62TBEClassifier.classify(raw, base), base);
         return withProgram("realistic_image_end_to_end", raw, BE, base, p -> {
             MemoryBlock flash = p.getMemory().getBlock(RX62TLoader.BLOCK);
             if (flash == null) return "no " + RX62TLoader.BLOCK + " block";
             if (flash.getStart().getOffset() != base || flash.getSize() != raw.length)
                 return "flash block " + flash.getStart() + " size 0x" + Long.toHexString(flash.getSize());
             byte[] got = memBytes(p, base, raw.length);
-            if (!Arrays.equals(got, want)) return "flash differs from buildFetchOrderImage at " + firstDiff(got, want);
+            if (!Arrays.equals(got, raw)) return "flash differs from the file at " + firstDiff(got, raw);
             String err = checkEntry(p, 0xFFF00000L);
             if (err == null) err = runAnalyzer(p);
             if (err == null) err = checkFunction(p, im.entry(), "reset", null);
@@ -1030,6 +1027,36 @@ public class RxLoaderTest extends GhidraScript {
         });
     }
 
+    /**
+     * Full auto-analysis of a BE image that holds the fixed vector table: upstream's "RX Vector Tables" analyzer
+     * and the platform analyzer both run. The platform analyzer's tables replace the single pointers upstream's
+     * makes, and the word-swapped code decodes.
+     */
+    private String beAutoAnalysisWithVectorTables() throws Exception {
+        long base = 0xFFFFF000L, intb = base + 0x400, handler = base + 0x800;
+        byte[] img = new byte[0x1000];
+        byte[] stub = bytes(0xFB, 0x12, (int) intb & 0xFF, (int) (intb >> 8) & 0xFF, (int) (intb >> 16) & 0xFF,
+                (int) (intb >>> 24) & 0xFF, 0xFD, 0x68, 0x1C, // MOV.L #intb,R1; MVTC R1,INTB
+                0xFD, 0x73, 0x0D, 0x80, 0xFF, 0xFF, 0xFF,      // MVTC #FFFFFF80,EXTB
+                0x2E, 0x00, 0x03, 0x03);                       // BRA.B $ (loop); NOP; NOP
+        System.arraycopy(RX62TBEUtils.swapWords(stub), 0, img, 0, stub.length);
+        System.arraycopy(RX62TBEUtils.swapWords(bytes(0x7F, 0x95, 0x03, 0x03)), 0, img, 0x800, 4); // RTE; NOP; NOP
+        for (int i = 0; i < 256; i++) System.arraycopy(be32(handler), 0, img, 0x400 + 4 * i, 4);
+        for (int o = 0xF80; o < 0xFFC; o += 4) System.arraycopy(be32(handler), 0, img, o, 4);
+        System.arraycopy(be32(base), 0, img, 0xFFC, 4);
+        return withProgram("be_auto_analysis_with_vector_tables", img, BE, base, p -> {
+            autoAnalyze(p);
+            String err = checkFunction(p, base, "reset", "MOV.L");
+            if (err == null) err = checkPointerArray(p, intb, 256);
+            if (err == null) err = checkLabel(p, intb, "int_vect_000");
+            if (err == null) err = checkPointerArray(p, 0xFFFFFF80L, 32);
+            if (err == null) err = checkComment(p, 0xFFFFFFFCL, "Reset");
+            if (err == null) err = checkFunction(p, handler, null, "RTE");
+            int bad = p.getBookmarkManager().getBookmarkCount(ghidra.program.model.listing.BookmarkType.ERROR);
+            return err != null ? err : bad == 0 ? null : bad + " error bookmarks";
+        });
+    }
+
     // ---- load specs, memory map, analysis options ----
 
     /** The unswapped stub at the start of a 0x600-byte image (a little-endian reset sequence). */
@@ -1039,13 +1066,13 @@ public class RxLoaderTest extends GhidraScript {
         return img;
     }
 
-    /** Both specs are offered; only {@code preferred} (a language id, or null for none) is preferred. */
+    /** All four RX languages are offered; only {@code preferred} (a language id, or null for none) is preferred. */
     private String loadSpecs(byte[] img, String preferred) throws Exception {
         List<LoadSpec> specs = new ArrayList<>(new RX62TLoader().findSupportedLoadSpecs(new ByteArrayProvider(img)));
         List<String> got = new ArrayList<>();
         for (LoadSpec s : specs) got.add(s.getLanguageCompilerSpec().languageID + (s.isPreferred() ? "*" : ""));
         List<String> want = new ArrayList<>();
-        for (String id : List.of(LE, BE)) want.add(id + (id.equals(preferred) ? "*" : ""));
+        for (String id : List.of(LE, LE2, BE, BE2)) want.add(id + (id.equals(preferred) ? "*" : ""));
         return got.equals(want) ? null : "specs " + got + " want " + want;
     }
 
@@ -1622,7 +1649,7 @@ public class RxLoaderTest extends GhidraScript {
         return b;
     }
 
-    // ---- fixtures (mirrors src/test/java/rx62t/RX62TBEClassifierTest.java) ----
+    // ---- fixtures ----
 
     /** swap(stub) + ff(4) + 0x600 bytes of swap(stub) repeated. */
     private static byte[] stubImage() {

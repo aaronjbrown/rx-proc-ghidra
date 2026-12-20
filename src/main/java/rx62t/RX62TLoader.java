@@ -20,7 +20,6 @@ import ghidra.program.model.lang.LanguageCompilerSpecPair;
 import ghidra.program.model.lang.LanguageNotFoundException;
 import ghidra.program.model.listing.Program;
 import ghidra.program.model.mem.Memory;
-import ghidra.program.model.mem.MemoryAccessException;
 import ghidra.program.model.mem.MemoryConflictException;
 import ghidra.program.model.mem.MemoryBlock;
 import ghidra.program.model.symbol.SourceType;
@@ -30,30 +29,27 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
-import rx62t.RX62TBEClassifier.Block;
-import rx62t.RX62TBEClassifier.Kind;
 
 /**
- * Imports a raw RX62T flash image as one {@code flash} block at a chosen base address, plus (option
- * {@link #OPTION_MEMORY_MAP}) uninitialized {@code RAM} and {@code PERIPH} blocks. For the
- * big-endian language the code words (which a big-endian RX fetches word-swapped) are put back into
- * instruction-fetch order using {@link RX62TBEClassifier}; data stays as stored. The original file
- * bytes are kept in the program's {@link FileBytes}. Decompiler Parameter ID is turned on in the
+ * Imports a raw RX flash image verbatim as one {@code flash} block at a chosen base address, plus
+ * (option {@link #OPTION_MEMORY_MAP}) uninitialized {@code RAM} and {@code PERIPH} blocks. A
+ * big-endian image is loaded as stored too: the RX:BE languages fetch instruction byte A from
+ * address A ^ 3, so code and data need not be told apart. The program's {@link FileBytes} are the
+ * file. Decompiler Parameter ID is turned on in the
  * program's analysis options, and so is Scalar Operand References when the RAM block moves the
- * minimum address to 0 (which would otherwise turn it off). Of the two load specs, the byte order whose reset code sets INTB/EXTB is
- * preferred. Add To Program ({@link #loadProgramInto}) only adds the image: the memory-map option
+ * minimum address to 0 (which would otherwise turn it off). Every RX language is offered; RXv3 (a superset of RXv1/RXv2) in the byte
+ * order whose reset code sets INTB/EXTB is preferred. Add To Program ({@link #loadProgramInto}) only adds the image: the memory-map option
  * defaults to off and the Parameter ID setting of the existing program is left alone (ruling R3).
  */
 public class RX62TLoader extends AbstractProgramWrapperLoader {
-    public static final String NAME = "RX62T Raw Binary";
+    public static final String NAME = "RX Raw Binary";
     public static final String OPTION_BASE = "Base address";
     public static final String BLOCK = "flash";
     public static final String OPTION_MEMORY_MAP = "Add RX RAM and peripheral I/O blocks";
 
-    /** An uninitialized r/w block from the RX62T memory map (datasheet section 3.1). */
+    /** An uninitialized r/w block from the RX memory map (e.g. RX62T datasheet section 3.1). */
     private record MapBlock(String name, long start, long size, boolean isVolatile) {}
 
     /** On-chip RAM area (the populated size varies by chip) and the peripheral I/O registers. */
@@ -68,11 +64,11 @@ public class RX62TLoader extends AbstractProgramWrapperLoader {
      */
     static final String SCALAR_REFS_ANALYZER = "Scalar Operand References";
 
-    private static final String LE_ID = "rx62t:LE:32:default", BE_ID = "rx62t:BE:32:default";
+    /** The RX languages, RXv3 first: each byte order's preferred language when it is preferred at all. */
+    static final String[] LE_IDS = { "RX:LE:32:RXv3", "RX:LE:32:RXv2" };
+    static final String[] BE_IDS = { "RX:BE:32:RXv3", "RX:BE:32:RXv2" };
     private static final String COMPILER = "default";
     private static final long ADDRESS_SPACE = 1L << 32;
-    /** RX fixed vector table (RXv1 manual 1.7.1): architecture-defined BE data, never word-swapped (ruling R3). */
-    static final long FIXED_VECTORS = 0xFFFFFF80L;
 
     /**
      * Parses a base address: hex with or without {@code 0x}, surrounding blanks ignored.
@@ -106,9 +102,12 @@ public class RX62TLoader extends AbstractProgramWrapperLoader {
         // prefer the byte order whose reset code sets INTB/EXTB; neither when both or none do
         byte[] head = provider.readBytes(0, Math.min(len, RX62TBEUtils.CODE_WINDOW));
         boolean be = RX62TBEUtils.hasVectorSetup(head, true), le = RX62TBEUtils.hasVectorSetup(head, false);
-        return List.of(
-                new LoadSpec(this, 0, new LanguageCompilerSpecPair(LE_ID, COMPILER), le && !be),
-                new LoadSpec(this, 0, new LanguageCompilerSpecPair(BE_ID, COMPILER), be && !le));
+        List<LoadSpec> specs = new ArrayList<>();
+        for (int i = 0; i < LE_IDS.length; i++)
+            specs.add(new LoadSpec(this, 0, new LanguageCompilerSpecPair(LE_IDS[i], COMPILER), le && !be && i == 0));
+        for (int i = 0; i < BE_IDS.length; i++)
+            specs.add(new LoadSpec(this, 0, new LanguageCompilerSpecPair(BE_IDS[i], COMPILER), be && !le && i == 0));
+        return specs;
     }
 
     @Override
@@ -143,8 +142,8 @@ public class RX62TLoader extends AbstractProgramWrapperLoader {
         if (base + len > ADDRESS_SPACE)
             return String.format("%s 0x%08X + image length 0x%X exceeds the 32-bit address space", OPTION_BASE, base, len);
         if (bigEndian && base % 4 != 0)
-            return String.format("%s 0x%08X must be 4-byte aligned for the big-endian language (code words are "
-                    + "un-swapped per aligned word)", OPTION_BASE, base);
+            return String.format("%s 0x%08X must be 4-byte aligned for a big-endian language (code is stored "
+                    + "word-swapped per aligned word)", OPTION_BASE, base);
         return null;
     }
 
@@ -199,27 +198,8 @@ public class RX62TLoader extends AbstractProgramWrapperLoader {
             block.setWrite(false);
             block.setExecute(true);
 
-            String summary;
-            if (bigEndian) {
-                List<Block> blocks = RX62TBEClassifier.classify(img, base);
-                byte[] fetch = RX62TBEClassifier.buildFetchOrderImage(img, blocks, base);
-                String vectors = "";
-                long fv = Math.max(0, FIXED_VECTORS - base);
-                if (fv < len) { // the classifier may label the fixed vector table CODE; keep it as stored
-                    System.arraycopy(img, (int) fv, fetch, (int) fv, (int) (len - fv));
-                    vectors = String.format(", fixed vectors 0x%08X-0xFFFFFFFF kept as stored", base + fv);
-                }
-                int[] count = new int[Kind.values().length];
-                for (Block b : blocks) {
-                    count[b.kind().ordinal()]++;
-                    if (b.kind() == Kind.CODE && !Arrays.equals(img, b.start(), b.end(), fetch, b.start(), b.end()))
-                        mem.setBytes(start.add(b.start()), fetch, b.start(), b.end() - b.start());
-                }
-                summary = String.format("%d code / %d data / %d fill blocks%s", count[Kind.CODE.ordinal()],
-                        count[Kind.DATA.ordinal()], count[Kind.FILL.ordinal()], vectors);
-            } else {
-                summary = "little-endian, loaded verbatim";
-            }
+            String summary = bigEndian ? "big-endian, loaded as stored (code word-swapped)"
+                    : "little-endian, loaded verbatim";
 
             if (memoryMapOption(settings.options(), !intoExisting)) addMemoryMap(program, settings);
             if (!intoExisting) {
@@ -235,11 +215,11 @@ public class RX62TLoader extends AbstractProgramWrapperLoader {
             Address entryAddr = start.getNewAddress(entry.address());
             program.getSymbolTable().addExternalEntryPoint(entryAddr);
             program.getSymbolTable().createLabel(entryAddr, "reset", SourceType.IMPORTED);
-            settings.log().appendMsg(String.format("RX62T: %s, entry 0x%08X (%s)", summary, entry.address(),
+            settings.log().appendMsg(String.format("RX: %s, entry 0x%08X (%s)", summary, entry.address(),
                     entry.fromVector() ? "reset vector" : "image base"));
         } catch (IllegalArgumentException | LockException | MemoryConflictException | AddressOverflowException
-                | MemoryAccessException | InvalidInputException e) {
-            throw new LoadException("RX62T load failed: " + e.getMessage(), e);
+                | InvalidInputException e) {
+            throw new LoadException("RX raw binary load failed: " + e.getMessage(), e);
         }
     }
 
@@ -251,7 +231,7 @@ public class RX62TLoader extends AbstractProgramWrapperLoader {
             Address start = program.getAddressFactory().getDefaultAddressSpace().getAddress(m.start());
             Address end = start.add(m.size() - 1);
             if (mem.intersects(start, end)) {
-                settings.log().appendMsg(String.format("RX62T: skipped %s block 0x%08X-0x%08X: overlaps existing memory",
+                settings.log().appendMsg(String.format("RX: skipped %s block 0x%08X-0x%08X: overlaps existing memory",
                         m.name(), m.start(), m.start() + m.size() - 1));
                 continue;
             }

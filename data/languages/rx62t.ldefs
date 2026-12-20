@@ -3,27 +3,68 @@
 <!-- See Relax specification: Ghidra/Framework/SoftwareModeling/data/languages/language_definitions.rxg -->
 
 <language_definitions>
-   <language processor="RX62T"
+  <language processor="RX"
             endian="little"
             size="32"
-            variant="default"
+            variant="RXv2"
             version="1.0"
             slafile="rx62t.sla"
             processorspec="rx62t.pspec"
-            id="rx62t:LE:32:default">
-    <description>RX62T/RXv2 Language Module</description>
+            id="RX:LE:32:RXv2">
+    <description>Renesas RX, RXv1/RXv2 instruction set (RX62T, RX65N, RX66T, ...)</description>
     <compiler name="default" spec="rx62t.cspec" id="default"/>
+    <external_name tool="gnu" name="rx"/>
+    <external_name tool="DWARF.register.mapping.file" name="rx.dwarf"/>
   </language>
-  <language processor="RX62T"
+  <language processor="RX"
+            endian="little"
+            size="32"
+            variant="RXv3"
+            version="1.0"
+            slafile="rxv3.sla"
+            processorspec="rx62t.pspec"
+            id="RX:LE:32:RXv3">
+    <description>Renesas RX, RXv3 instruction set with double-precision FPU (RX72N, RX72M, RX66N, RX671, ...)</description>
+    <compiler name="default" spec="rx62t.cspec" id="default"/>
+    <external_name tool="gnu" name="rx"/>
+    <external_name tool="DWARF.register.mapping.file" name="rxv3.dwarf"/>
+  </language>
+
+  <!--
+    Big-endian data (MDE = big endian, e.g. GCC -mbig-endian-data). Instructions are always
+    little-endian on RX: these use the same instruction specification with instructionEndian="little",
+    compiled for big-endian data (rx62t_be.sla, rxv3_be.sla) so that register truncations are right.
+    In the memory image (flashed .mot, ELF file, debugger view) each little-endian instruction
+    word appears byte-reversed: the instruction byte at address A is stored at A ^ 3. Memory is
+    loaded unchanged; RxBigEndianLanguageInitializer (Java) makes these two languages fetch
+    instruction bytes through that mapping (RxWordSwappedSleighLanguage).
+  -->
+  <language processor="RX"
             endian="big"
             instructionEndian="little"
             size="32"
-            variant="default"
+            variant="RXv2"
             version="1.0"
             slafile="rx62t_be.sla"
             processorspec="rx62t.pspec"
-            id="rx62t:BE:32:default">
-    <description>RX62T/RXv2 big-endian data (instructions in fetch order, little-endian)</description>
+            id="RX:BE:32:RXv2">
+    <description>Renesas RX, RXv1/RXv2 instruction set, big-endian data</description>
     <compiler name="default" spec="rx62t.cspec" id="default"/>
+    <external_name tool="gnu" name="rx"/>
+    <external_name tool="DWARF.register.mapping.file" name="rx.dwarf"/>
+  </language>
+  <language processor="RX"
+            endian="big"
+            instructionEndian="little"
+            size="32"
+            variant="RXv3"
+            version="1.0"
+            slafile="rxv3_be.sla"
+            processorspec="rx62t.pspec"
+            id="RX:BE:32:RXv3">
+    <description>Renesas RX, RXv3 instruction set with double-precision FPU, big-endian data</description>
+    <compiler name="default" spec="rx62t.cspec" id="default"/>
+    <external_name tool="gnu" name="rx"/>
+    <external_name tool="DWARF.register.mapping.file" name="rxv3.dwarf"/>
   </language>
 </language_definitions>

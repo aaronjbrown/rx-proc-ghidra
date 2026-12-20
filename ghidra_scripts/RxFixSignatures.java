@@ -6,7 +6,7 @@
 //  2. Functions whose return is still plain "undefined" with no storage
 //     (Parameter ID found no return value) are set to void, which removes the
 //     "undefined <UNASSIGNED> <RETURN>" lines. User-defined signatures are left alone.
-// Programs whose language is not an rx62t language are refused and left unchanged.
+// Programs whose language is not an RX language are refused and left unchanged.
 //@category RX
 import ghidra.app.script.GhidraScript;
 import ghidra.program.model.data.DefaultDataType;
@@ -19,8 +19,9 @@ public class RxFixSignatures extends GhidraScript {
     @Override
     public void run() throws Exception {
         String lang = currentProgram.getLanguageID().getIdAsString();
-        if (!lang.startsWith("rx62t")) {
-            println("RxFixSignatures: language '" + lang + "' is not an rx62t language; nothing changed.");
+        String processor = currentProgram.getLanguage().getProcessor().toString();
+        if (!"RX".equals(processor)) {
+            println("RxFixSignatures: language '" + lang + "' is not an RX language; nothing changed.");
             return;
         }
         String cc = currentProgram.getCompilerSpec().getDefaultCallingConvention().getName();

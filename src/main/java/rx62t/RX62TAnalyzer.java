@@ -3,6 +3,7 @@
 package rx62t;
 
 import ghidra.app.cmd.disassemble.DisassembleCommand;
+import ghidra.app.plugin.processors.sleigh.RxWordSwappedSleighLanguage;
 import ghidra.app.cmd.function.CreateFunctionCmd;
 import ghidra.app.services.AbstractAnalyzer;
 import ghidra.app.services.AnalysisPriority;
@@ -50,10 +51,11 @@ import rx62t.RX62TBEUtils.Range;
  * names as EOL comments. For raw-image imports only it marks the other pointer runs, one pointer per slot.
  * Only then does it make functions: at the reset entry; at the code targets of runs that lie in a
  * non-executable block (a raw image imported as one executable block gets none); and at the vector handlers.
- * So their disassembly stops at the tables instead of running into them. It scans memory as loaded, which is
- * already in instruction-fetch order (decision D3), so it works for "RX62T Raw Binary" imports and for
- * BinaryLoader imports of a fetch-order image alike. Anything already present is left as is, so running it
- * again changes nothing.
+ * So their disassembly stops at the tables instead of running into them. Memory is as stored: on the RX:BE
+ * languages the reset code is read word-swapped (instruction byte A at A ^ 3), as the CPU fetches it, and
+ * tables are read as big-endian data. It runs after upstream's "RX Vector Tables" analyzer and lays its arrays
+ * over the single pointers that one makes. Anything already present is left as is, so running it again
+ * changes nothing.
  */
 public class RX62TAnalyzer extends AbstractAnalyzer {
     private static final int MIN_POINTERS = 4;
@@ -63,17 +65,19 @@ public class RX62TAnalyzer extends AbstractAnalyzer {
     /** The vector-table ranges: all that the reset code sets up, and those laid in this call's set. */
     private record VectorTables(AddressSet all, AddressSet inSet) {}
 
+    public static final String NAME = "RX Platform Setup";
+
     public RX62TAnalyzer() {
-        super("RX62T Platform Setup", "Labels the RX reset handler, INTB/EXTB vector tables and pointer tables",
+        super(NAME, "Labels the RX reset handler, INTB/EXTB vector tables and pointer tables",
                 AnalyzerType.BYTE_ANALYZER);
         setDefaultEnablement(true);
-        setPriority(AnalysisPriority.FORMAT_ANALYSIS);
+        setPriority(AnalysisPriority.FORMAT_ANALYSIS.after());
         setSupportsOneTimeAnalysis();
     }
 
     @Override
     public boolean canAnalyze(Program program) {
-        return program.getLanguageID().getIdAsString().startsWith("rx62t");
+        return "RX".equals(program.getLanguage().getProcessor().toString());
     }
 
     @Override
@@ -167,11 +171,9 @@ public class RX62TAnalyzer extends AbstractAnalyzer {
         AddressSetView init = mem.getLoadedAndInitializedAddressSet();
         long room = space.getMaxAddress().subtract(entry) + 1;
         byte[] window = new byte[(int) Math.min(RX62TBEUtils.CODE_WINDOW, room)];
-        int read;
-        try {
-            read = mem.getBytes(entry, window);
-        } catch (MemoryAccessException e) {
-            Msg.info(this, "reset code at " + entry + " unreadable: " + e.getMessage());
+        int read = readCode(program, entry, window);
+        if (read <= 0) {
+            Msg.info(this, "reset code at " + entry + " unreadable");
             return new VectorTables(new AddressSet(), new AddressSet());
         }
         AddressSet all = new AddressSet(), inSet = new AddressSet();
@@ -217,6 +219,25 @@ public class RX62TAnalyzer extends AbstractAnalyzer {
             inSet.add(start, end);
         }
         return new VectorTables(all, inSet);
+    }
+
+    /**
+     * Reads up to {@code out.length} instruction bytes at {@code at} in fetch order: on the RX:BE languages
+     * instruction byte A is the byte stored at A ^ 3. Stops at the first unreadable byte; returns the count.
+     */
+    private static int readCode(Program program, Address at, byte[] out) {
+        boolean swapped = RxWordSwappedSleighLanguage.needsWordSwappedFetch(
+            program.getLanguage().getLanguageDescription());
+        Memory mem = program.getMemory();
+        for (int i = 0; i < out.length; i++) {
+            try {
+                long a = at.getOffset() + i;
+                out[i] = mem.getByte(at.getNewAddress(swapped ? a ^ 3 : a));
+            } catch (MemoryAccessException | AddressOutOfBoundsException e) {
+                return i;
+            }
+        }
+        return out.length;
     }
 
     /**
@@ -270,7 +291,7 @@ public class RX62TAnalyzer extends AbstractAnalyzer {
      * support, and typing its first entry later would remove every other entry and its references. A
      * target may be in any initialized block, except {@code 0xFFFFFFFF} (erased flash). A run is skipped
      * when it overlaps a vector table or any instruction (also one starting before it and running in), since
-     * un-swapped code can read as pointers. A slot that already holds defined data is left alone; NULL slots
+     * code can read as pointers. A slot that already holds defined data is left alone; NULL slots
      * stay undefined.
      *
      * @return every run found, laid or not

@@ -3,7 +3,8 @@
 # Ghidra extension, compiling the .sla files with Ghidra's own SLEIGH compiler. Use it to try
 # source changes without building a release zip. Quit Ghidra before running it.
 #
-# It also builds the RX62T Raw Binary loader and the analyzer from src/main/java into the
+# It also builds the Java sources (the RX:BE word-swapped instruction fetch, which the RX:BE languages
+# need, the RX Raw Binary loader and the analyzers) from src/main/java into the
 # extension's lib/RX62T.jar (the jar is built locally only; it is not in the release zip), and
 # copies the RX scripts from ghidra_scripts/ into the extension's ghidra_scripts/.
 #
@@ -134,8 +135,10 @@ cp "$jarbuild/RX62T.jar" "$JAR"
 rm -rf "$jarbuild"
 mkdir -p "$SCRIPTS"
 cp "$SRC"/ghidra_scripts/*.java "$SRC/ghidra_scripts/README.txt" "$SCRIPTS/"
-rm -f "$LANG_DIR"/*.sla
-cp "$SRC"/data/languages/*.{ldefs,pspec,cspec,opinion,slaspec,sinc} "$LANG_DIR/"
+# replace the whole directory, so files an older version had (rx62t_common.sinc, ...) do not linger
+find "$LANG_DIR" -mindepth 1 -delete
+cp "$SRC"/data/languages/*.{ldefs,pspec,cspec,opinion,slaspec,sinc,dwarf} "$LANG_DIR/"
+cp -r "$SRC/data/languages/old" "$LANG_DIR/"
 logdir="$(mktemp -d "$BACKUP_ROOT/sleigh-log.XXXXXX")"
 for spec in "$LANG_DIR"/*.slaspec; do
     log="$logdir/$(basename "$spec" .slaspec).sleigh.log"
@@ -150,5 +153,5 @@ rm -rf "$logdir"
 { echo "source: $SRC"; git -C "$SRC" log -1 --format='commit: %h %s (%cd)' 2> /dev/null || true; date; } > "$EXT/INSTALLED_FROM.txt"
 done_ok=1
 ls "$LANG_DIR"/*.sla "$JAR" "$SCRIPTS"/*.java
-echo "installed. Languages: $(grep -oE 'id="rx62t:[^"]+"' "$LANG_DIR/rx62t.ldefs" | tr '\n' ' ')"
+echo "installed. Languages: $(grep -oE 'id="RX:[^"]+"' "$LANG_DIR/rx62t.ldefs" | tr '\n' ' ')"
 echo "Restart Ghidra to load them."
