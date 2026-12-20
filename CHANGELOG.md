@@ -14,6 +14,7 @@ Converges with redballoonsecurity/rx-proc-ghidra, which this fork now tracks.
 - **Big-endian images loaded as stored**, from upstream: the `RX:BE` languages fetch instruction byte A from address A ^ 3 (Java in `lib/RX62T.jar`), so ELF, `.mot` and raw big-endian images load verbatim and emulate. Upstream's *RX Vector Tables* and *RX Big-Endian Fetch Check* analyzers come with it.
 - **Translation of old programs.** Programs saved with `rx62t:LE:32:default` open as `RX:LE:32:RXv2` (`ACC` becomes `A0`).
 - **Vector suite under all four languages.** The harness stores `RX:BE` code word-swapped and reads flags from `CF`/`ZF`/`SF`/`OF`. New `endian.vec` vectors pin low-byte register sub-pieces in both byte orders.
+- **`RX:BE` end-to-end checks** (`RxBigEndianTest.java`, also contributed upstream): decoding in both variants, save and reopen, auto-analysis with upstream's analyzers, and both emulators.
 
 ### Changed
 
